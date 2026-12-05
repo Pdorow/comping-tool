@@ -695,6 +695,9 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         fact_sources[k] = "user (--extra)"
     for k in (set(xs) | set(extra)) & (SUBJECT_KEYS | {"post_rehab"}):
         fact_sources[k] = "user (--extra)"
+    notes = xs.pop("fact_notes", None)     # e.g. {year_built: "owner-stated (believes)"}
+    for k, v in (notes if isinstance(notes, dict) else {}).items():
+        fact_sources[k] = f"user (--extra): {v}"
     if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
         subj["characteristics"] = {**(subj.get("characteristics") or {}), **xch}
     xpr = xs.pop("post_rehab", None)

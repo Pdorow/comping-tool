@@ -328,3 +328,14 @@ def test_subject_fact_sources(cap):
     assert src["garage_stalls"] == "MLS listing remarks"
     assert src["beds"] == "user (--extra)" and src["condition"] == "user (--extra)"
     assert deal["subject"]["characteristics"]["garage_stalls"] == 2
+
+
+def test_subject_fact_notes_label_the_source(cap):
+    deal = build_deal(cap, subject_property_id="1000", purpose="offer", premise="as_is",
+                      effective_date=EFF,
+                      extra={"subject": {"characteristics": {"year_built": 1996},
+                                         "fact_notes": {"year_built": "owner-stated (believes)"}},
+                             "condition": "C4"})
+    assert deal["subject_fact_sources"]["year_built"] == "user (--extra): owner-stated (believes)"
+    assert deal["subject"]["characteristics"]["year_built"] == 1996
+    assert "fact_notes" not in deal["subject"]

@@ -68,6 +68,23 @@ _ORDINAL = {"1st": "FIRST", "2nd": "SECOND", "3rd": "THIRD", "4th": "FOURTH",
             "9th": "NINTH", "10th": "TENTH"}
 
 
+# Dropdown entries that are not residential municipalities.
+NOT_RESIDENTIAL = {"demonstration", "test city", "test town", "test village",
+                   "waukesha comm", "eau clarie - comm only"}
+SNAPSHOT = Path(__file__).with_name("accurate_municipalities.json")
+
+
+def municipality_names(data_dir: Optional[Path] = None) -> list[str]:
+    """The portal's municipality names: the copy saved the last time the
+    portal's search page was read (<data>/assessor/accurate/municipalities.json),
+    else the snapshot shipped with the code (read from the portal 2026-12-05).
+    Test and commercial-only entries are left out."""
+    p = Path(data_dir) / "assessor" / "accurate" / "municipalities.json" if data_dir else None
+    src = p if (p is not None and p.exists()) else SNAPSHOT
+    names = json.loads(src.read_text()).get("names") or []
+    return [n for n in names if n.strip().lower() not in NOT_RESIDENTIAL]
+
+
 class AssessorBlocked(RuntimeError):
     """The portal showed a CAPTCHA, a block page, an error or a page we do not know."""
 
@@ -343,7 +360,30 @@ def cache_dir(data_dir: Path) -> Path:
 
 def _cache_path(data_dir: Path, municipality: str, parcel: str) -> Path:
     slug = re.sub(r"[^a-z0-9]+", "-", municipality.lower()).strip("-")
-    return cache_dir(data_dir) / slug / f"{norm_parcel(parcel)}.json"
+    key = re.sub(r"[^A-Za-z0-9]", "_", norm_parcel(parcel))   # Whitewater keys start with '/'
+    return cache_dir(data_dir) / slug / f"{key}.json"
+
+
+def kind_of(municipality_value: Optional[str]) -> Optional[str]:
+    """'Delavan, Town of' -> 'Town'; 'Elkhorn, City of' -> 'City'."""
+    m = re.search(r"\b(Town|City|Village)\b", municipality_value or "", re.I)
+    return m.group(1).title() if m else None
+
+
+def _muni_file(data_dir: Path) -> Path:
+    return cache_dir(data_dir) / "municipalities.json"
+
+
+def saved_kinds(data_dir: Optional[Path] = None) -> dict:
+    """{portal name: Town|City|Village} learned from records (data copy over snapshot)."""
+    kinds = dict(json.loads(SNAPSHOT.read_text()).get("kinds") or {})
+    p = _muni_file(data_dir) if data_dir else None
+    if p is not None and p.exists():
+        kinds.update(json.loads(p.read_text()).get("kinds") or {})
+    return kinds
+
+
+KIND_QUERIES = ("MAIN", "LAKE", "COUNTY", "PARK", "MILL")
 
 
 def cached(data_dir: Path, municipality: str, parcel: str) -> Optional[dict]:
@@ -409,10 +449,38 @@ class AccurateClient:
             self._goto(SEARCH)
             opts = self.page.locator("#city option").all()
             self._cities = {o.inner_text().strip().lower(): o.get_attribute("value") for o in opts}
+            names = [o.inner_text().strip() for o in opts if (o.get_attribute("value") or "").strip()]
+            if names:                    # keep the portal's own list for source_for
+                p = _muni_file(self.data_dir)
+                old = json.loads(p.read_text()) if p.exists() else {}
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps({**old, "fetched": date.today().isoformat(),
+                                         "source": SEARCH, "names": names}, indent=1))
         cid = self._cities.get(municipality.strip().lower())
         if not cid:
             raise ValueError(f"{municipality!r} is not on the Accurate portal")
         return cid
+
+    def municipality_kind(self, municipality: str) -> Optional[str]:
+        """Town, City or Village, read from the Municipality line of one record
+        in that portal municipality (the dropdown says only 'Delavan'). Cached
+        in municipalities.json; a few page loads the first time."""
+        kinds = saved_kinds(self.data_dir)
+        if municipality in kinds:
+            return kinds[municipality]
+        kind = None
+        for q in KIND_QUERIES:
+            rows = self._search(municipality, q)
+            if rows:
+                text = scrub_text(self._goto(BASE + rows[0]["href"]))
+                kind = kind_of(parse_record(text).get("municipality"))
+                break
+        p = _muni_file(self.data_dir)
+        d = json.loads(p.read_text()) if p.exists() else {}
+        d.setdefault("kinds", {})[municipality] = kind
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(d, indent=1))
+        return kind
 
     def _search(self, municipality: str, query: str) -> list[dict]:
         url = f"{SEARCH}?city={self.city_id(municipality)}&query={urllib.parse.quote(query)}"
@@ -426,9 +494,12 @@ class AccurateClient:
                          "href": a.get_attribute("href")})
         return rows
 
-    def lookup(self, municipality: str, parcel: Optional[str], address: str = "") -> Optional[dict]:
+    def lookup(self, municipality: str, parcel: Optional[str], address: str = "",
+               parcel_only: bool = False) -> Optional[dict]:
         """The parsed record for a parcel (cache first). Search by parcel, then
-        by house number and street. None when the portal has no match."""
+        by house number and street (not when parcel_only and a parcel is
+        given: used for towns, whose parcels share a city's postal name).
+        None when the portal has no match."""
         key = parcel or address
         hit = cached(self.data_dir, municipality, key)
         if hit is not None and (not hit.get("found", True) or "text" in hit):
@@ -439,7 +510,7 @@ class AccurateClient:
         rows = self._search(municipality, query_parcel(parcel)) if parcel else []
         row = next((r for r in rows if norm_parcel(r["parcel"]) == norm_parcel(parcel)), None)
         how = "parcel"
-        if row is None and address:
+        if row is None and address and not (parcel_only and parcel):
             q = street_query(address)
             rows = self._search(municipality, q)
             row = next((r for r in rows if r["address"].upper().startswith(q.split()[0] + " ")

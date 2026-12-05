@@ -9,6 +9,7 @@
   comping rates check
   comping capture login
   comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
+  comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml --municipality Elkhorn
       [--premise as_is|arv] [--purpose offer] [--extra extra.yaml] [--max-candidates 20]
 
 Data lives under env COMPING_DATA_DIR (default ./data).
@@ -150,6 +151,22 @@ def cmd_capture(args) -> int:
         return 1
     if args.action == "login":
         return runner.login()
+    if args.action == "rebuild":
+        if not args.out:
+            print("capture rebuild needs --out (a folder with capture.json)", file=sys.stderr)
+            return 1
+        from pathlib import Path
+        from comping.assessor.accurate import AssessorBlocked
+        from comping.assessor.gather import fill_rates, rebuild
+        try:
+            deal = rebuild(Path(args.out), premise=args.premise, purpose=args.purpose,
+                           extra=runner.load_extra(args.extra), data_dir=runner.data_dir(),
+                           municipality=args.municipality)
+        except AssessorBlocked as e:
+            print(f"rebuild stopped: {e}", file=sys.stderr)
+            return 3
+        print(json.dumps(fill_rates(deal), indent=1))
+        return 0
     if not args.address or not args.out:
         print("capture deal needs --address and --out", file=sys.stderr)
         return 1
@@ -185,13 +202,15 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("action", choices=["check"])
     rt.set_defaults(fn=cmd_rates)
     cp = sub.add_parser("capture", help="PropStream browser capture")
-    cp.add_argument("action", choices=["login", "deal"])
+    cp.add_argument("action", choices=["login", "deal", "rebuild"],
+                    help="rebuild: re-make deal.json from a saved capture, with assessor facts")
     cp.add_argument("--address", help='"<street>, <city>, WI"')
     cp.add_argument("--out", help="output folder, e.g. deals/<slug>")
     cp.add_argument("--premise", choices=["as_is", "arv"], default="as_is")
     cp.add_argument("--purpose", default="offer")
     cp.add_argument("--extra", help="YAML of user facts merged into the deal")
     cp.add_argument("--max-candidates", type=int, default=20)
+    cp.add_argument("--municipality", help="Accurate Appraisal municipality, e.g. Elkhorn")
     cp.set_defaults(fn=cmd_capture)
     return p
 

@@ -586,6 +586,13 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         out["area_sales_rejected"] = market["area_sales_rejected"]
         notes.append(f"area sales left out at intake: {len(area_rej)} ("
                      + ", ".join(f"{k}: {v}" for k, v in sorted(by_reason.items())) + ")")
+    for d in deal.get("subject_record_differences") or []:
+        if isinstance(d, dict):
+            notes.append(f"subject {d.get('fact')}: using {d.get('user')} (user); the assessor "
+                         f"record says {d.get('assessor')}")
+    srcs = deal.get("subject_fact_sources") or {}
+    if srcs:
+        notes.append("subject fact sources: " + ", ".join(f"{k}={v}" for k, v in sorted(srcs.items())))
     row["market_memo"] = market
     store.save_run(row)
 

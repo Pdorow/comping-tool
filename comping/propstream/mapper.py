@@ -210,6 +210,55 @@ def characteristics_from(row: Optional[dict], detail: Optional[dict]) -> Charact
     )
 
 
+ASSESSOR_SOURCE = "assessor"
+MERGE_FACTS = ("gla_sf", "bsmt_finished_sf", "beds", "baths_full", "baths_half",
+               "year_built", "garage_stalls", "garage_type", "lot_acres")
+
+
+def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict],
+                rec: Optional[dict]) -> tuple[Characteristics, dict]:
+    """Each fact from the assessor record first, PropStream second, listing text
+    third. Returns (characteristics, {fact: source}). A fact nobody has stays
+    None with no source. (The user's extra.yaml, applied later, always wins.)"""
+    row, detail = row or {}, detail or {}
+    have = {k: getattr(ch, k) for k in MERGE_FACTS}
+    ps_src = {k: "PropStream" for k, v in have.items() if v is not None}
+    if have.get("garage_stalls") is not None and _garage(row, detail)[0] is None:
+        g = garage_from_remarks(detail)
+        if g:
+            ps_src["garage_stalls"] = g[2]
+            if have.get("garage_type") is not None and not _garage(row, detail)[1]:
+                ps_src["garage_type"] = g[2]
+    a = {}
+    if rec and rec.get("found", True):
+        a = {"gla_sf": rec.get("gla_sf"), "bsmt_finished_sf": rec.get("bsmt_finished_sf"),
+             "beds": rec.get("beds"), "baths_full": rec.get("baths_full"),
+             "baths_half": rec.get("baths_half"), "year_built": rec.get("year_built"),
+             "garage_stalls": rec.get("garage_stalls_est"), "garage_type": rec.get("garage_type"),
+             "lot_acres": rec.get("acres")}
+        if rec.get("attachments") and not rec.get("garage_type"):
+            a["garage_stalls"], a["garage_type"] = 0, "none"     # card lists no garage
+    out, src = {}, {}
+    for k in MERGE_FACTS:
+        if a.get(k) is not None:
+            out[k], src[k] = a[k], ASSESSOR_SOURCE
+        elif have[k] is not None:
+            out[k], src[k] = have[k], ps_src[k]
+    for k in ("beds", "baths_full", "baths_half", "year_built", "garage_stalls"):
+        if out.get(k) is not None:
+            out[k] = int(out[k])
+    merged = Characteristics(**{**ch.__dict__, **{k: out.get(k) for k in MERGE_FACTS}})
+    return merged, src
+
+
+def assessor_sale_check(rec: Optional[dict], closing: Optional[date]) -> Optional[dict]:
+    """The assessor's sale on (about) this closing date, or None."""
+    if not rec or not closing:
+        return None
+    from comping.assessor.accurate import sale_for
+    return sale_for(rec, closing)
+
+
 def _address(detail: dict) -> str:
     a = detail.get("address") or {}
     street = a.get("streetAddress") or ""
@@ -401,7 +450,8 @@ def pick_image_set(detail: Optional[dict], sale_date: Optional[date],
 # ------------------------------------------------------------------ the comp
 
 def comp_from(row: Optional[dict], detail: Optional[dict],
-              subject: Optional[Subject] = None) -> Optional[Comp]:
+              subject: Optional[Subject] = None,
+              assessor: Optional[dict] = None) -> Optional[Comp]:
     """Map one captured sale to a Comp, or None when no honest price/date exists."""
     if not row and not detail:
         return None
@@ -430,9 +480,29 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
     if _garage(row, detail)[0] is None and ch.garage_stalls is not None:
         log.append(f"garage stalls {ch.garage_stalls} from {garage_from_remarks(detail)[2]} "
                    "(no public-record garage data)")
-    if not _num(_first(detail.get("livingSquareFeet"), row.get("livingSquareFeet"),
-                       detail.get("squareFeet"), row.get("squareFeet"))):
-        log.append("GLA unknown: no public-record or MLS square footage")
+    if assessor is not None:
+        ch, src = merge_facts(ch, row, detail, assessor)
+        if src:
+            log.append("fact sources: " + ", ".join(f"{k}={v}" for k, v in src.items()))
+        if assessor.get("found", True):
+            log.append(f"assessor card: grade {assessor.get('grade') or '?'}, kitchen "
+                       f"{assessor.get('kitchen_condition') or '?'}, bath "
+                       f"{assessor.get('bath_condition') or '?'}, inspected "
+                       f"{assessor.get('inspection_date') or '?'}")
+        a_sale = assessor_sale_check(assessor, closing)
+        if a_sale:
+            log.append(f"assessor sale {a_sale['date']} doc {a_sale.get('document')}: "
+                       f"{a_sale.get('validity') or '?'} ({a_sale.get('conveyance') or '?'})")
+            if a_sale.get("validity") == "invalid" and sale_type == "arms_length":
+                sale_type = "other"
+                log.append("not arm's length: the assessor marks this sale Invalid")
+            elif a_sale.get("validity") == "valid" and sale_type != "arms_length":
+                log.append(f"note: assessor marks this sale Valid; kept as {sale_type} "
+                           "from the deed type")
+        elif assessor.get("found", True):
+            log.append("assessor lists no sale within 45 days of this closing")
+    if ch.gla_sf is None:
+        log.append("GLA unknown: no assessor, public-record or MLS square footage")
     lat = _num(_first(detail.get("latitude"), row.get("latitude")))
     lon = _num(_first(detail.get("longitude"), row.get("longitude")))
     sub = _first(detail.get("subdivision"), row.get("subdivision"))
@@ -551,7 +621,8 @@ def _in_window(d: date, win: Optional[tuple]) -> bool:
     return (lo is None or d >= lo) and (hi is None or d <= hi)
 
 
-def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[list, list]:
+def area_sales_split(rows: list[dict], details: Optional[dict] = None,
+                     assessor: Optional[dict] = None) -> tuple[list, list]:
     """(area_sales, rejected) from sold rows (any radius). Same price rules as
     comp_from. Left out, each with a reason in `rejected`: no honest price,
     not single-family (condo, commercial, land ... by landUse), non-arms-length
@@ -564,6 +635,7 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[
     year_built, lot_acres and units; finished basement and condition are
     unknown (None)."""
     details = {str(k): v for k, v in (details or {}).items()}
+    assessor = {str(k): v for k, v in (assessor or {}).items()}
     windows: dict = {}
     for r in rows:
         if isinstance(r, dict) and r.get("_pull_window"):
@@ -576,7 +648,7 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[
 
     for r in dedupe_rows(rows):
         pid = _pid(r, None)
-        c = comp_from(r, details.get(pid))
+        c = comp_from(r, details.get(pid), assessor=assessor.get(pid))
         if c is None:
             reject(pid, _row_date(r), "no honest price or sale date")
             continue
@@ -589,7 +661,9 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[
         if sfr is False:
             reject(pid, c.closing_date, f"not single-family ({r.get('landUse') or '?'})")
         elif c.sale_type != "arms_length":
-            reject(pid, c.closing_date, f"not arm's length ({c.sale_type})")
+            why = ("assessor: Invalid sale" if any("assessor marks this sale Invalid" in x
+                                                   for x in c.verification_log) else c.sale_type)
+            reject(pid, c.closing_date, f"not arm's length ({why})")
         elif c.multi_parcel:
             reject(pid, c.closing_date, "multi-parcel sale")
         elif units is not None and units > 1:
@@ -601,9 +675,11 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[
             out.append({"date": c.closing_date.isoformat(), "price": c.sale_price,
                         "gla_sf": ch.gla_sf, "beds": ch.beds, "baths_full": ch.baths_full,
                         "baths_half": ch.baths_half, "garage_stalls": ch.garage_stalls,
-                        "bsmt_finished_sf": None, "condition": None,
+                        "bsmt_finished_sf": ch.bsmt_finished_sf, "condition": None,
                         "year_built": ch.year_built, "lot_acres": ch.lot_acres,
-                        "units": int(units) if units is not None else None})
+                        "units": int(units) if units is not None else None,
+                        "facts_from": ("assessor" if (assessor.get(pid) or {}).get("found")
+                                       else "propstream")})
     return out, rej
 
 
@@ -624,7 +700,8 @@ def reject_summary(rejected: list[dict]) -> dict:
 # ----------------------------------------------------------------- the deal
 
 def _candidates(capture: dict, subject_property_id: str, subject: Subject,
-                rejected: Optional[list] = None) -> list[Comp]:
+                rejected: Optional[list] = None,
+                assessor: Optional[dict] = None) -> list[Comp]:
     """Comps for every captured detail except the subject. Non-single-family
     properties (condo ...) and sales with no honest price go to `rejected`
     with a reason when a list is given."""
@@ -638,7 +715,7 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
             continue
         rows = sorted(by_pid.get(pid, []), key=lambda r: _row_date(r) or date.min, reverse=True)
         row = rows[0] if rows else None
-        c = comp_from(row, det, subject)
+        c = comp_from(row, det, subject, assessor=(assessor or {}).get(pid))
         if c is None:
             if rejected is not None:
                 rejected.append({"comp_id": f"ps{pid}", "reason": "no honest price or sale date"})
@@ -668,8 +745,15 @@ def sale_matches(capture: dict, subject_property_id: Optional[str] = None) -> li
 
 def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str,
                effective_date, photo_dir: Optional[str] = None,
-               extra: Optional[dict] = None) -> dict:
+               extra: Optional[dict] = None, assessor: Optional[dict] = None) -> dict:
     """Capture -> deal file dict (docs/SPEC.md section 4).
+
+    assessor: {propstream property id: assessor record} (comping.assessor).
+    Facts come from the assessor first, PropStream second, listing text third;
+    extra (the user) always wins. The source of every subject fact is in
+    deal["subject_fact_sources"]; where the user's value differs from the
+    assessor's, deal["subject_record_differences"] lists both. An assessor
+    Invalid mark on a sale screens it out as not arm's length.
 
     candidates: every property whose detail was captured (the photo viewer was
     opened), other than the subject. area_sales: every sold row from every pull.
@@ -683,14 +767,16 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     details = _details(capture)
     if sid not in details:
         raise ValueError(f"no detail captured for subject property {sid}")
+    assessor = {str(k): v for k, v in (assessor or {}).items()}
     subject = subject_from_detail(details[sid])
+    srec = assessor.get(sid)
+    subject.characteristics, fact_sources = merge_facts(subject.characteristics, None,
+                                                        details[sid], srec)
     subj = subject.to_dict()
-    fact_sources: dict = {}
-    if _garage({}, details[sid])[0] is None and subject.characteristics.garage_stalls is not None:
-        fact_sources["garage_stalls"] = garage_from_remarks(details[sid])[2]
     extra = dict(strip_pii(extra or {}))
     xs = dict(extra.pop("subject", None) or {})
     xch = xs.pop("characteristics", None)
+    a_src = dict(fact_sources)
     for k in (xch if isinstance(xch, dict) else {}):
         fact_sources[k] = "user (--extra)"
     for k in (set(xs) | set(extra)) & (SUBJECT_KEYS | {"post_rehab"}):
@@ -698,7 +784,11 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     notes = xs.pop("fact_notes", None)     # e.g. {year_built: "owner-stated (believes)"}
     for k, v in (notes if isinstance(notes, dict) else {}).items():
         fact_sources[k] = f"user (--extra): {v}"
+    diffs = []
     if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
+        for k, v in xch.items():
+            if a_src.get(k) == ASSESSOR_SOURCE and subj["characteristics"].get(k) != v:
+                diffs.append({"fact": k, "user": v, "assessor": subj["characteristics"].get(k)})
         subj["characteristics"] = {**(subj.get("characteristics") or {}), **xch}
     xpr = xs.pop("post_rehab", None)
     if isinstance(xpr, dict):      # what changes after the scope; the rest as today
@@ -710,11 +800,13 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     eff = to_date(effective_date)
     cand_rej: list = []
     area, area_rej = area_sales_split(
-        [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details)
+        [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details,
+        assessor)
     deal: dict = {
         "subject": subj, "purpose": purpose, "premise": premise,
         "effective_date": eff.isoformat(),
-        "candidates": [c.to_dict() for c in _candidates(capture, sid, subject, cand_rej)],
+        "candidates": [c.to_dict() for c in _candidates(capture, sid, subject, cand_rej,
+                                                         assessor)],
         "candidates_rejected": cand_rej,
         "area_sales": area,
         "area_sales_rejected": area_rej,
@@ -722,6 +814,13 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         "interior_seen": False,
     }
     deal["subject_fact_sources"] = fact_sources
+    if diffs:
+        deal["subject_record_differences"] = diffs
+    if srec and srec.get("found", True):
+        deal["subject_assessor"] = {k: srec.get(k) for k in (
+            "source", "parcel", "inspection_date", "grade", "kitchen_condition",
+            "bath_condition", "interior_condition", "basement", "gla_sf", "bsmt_finished_sf",
+            "garage_type", "garage_sf", "garage_stalls_est", "year_built", "sales", "url")}
     deal.update(extra)
     if photo_dir:
         from comping.propstream.photos import attach_photos

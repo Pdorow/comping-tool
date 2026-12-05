@@ -118,3 +118,30 @@ a human. Never try to solve a CAPTCHA or re-authenticate on your own.
   year built as controls). Left out, each logged in `deal["area_sales_rejected"]` with a
   reason (the run reports the counts): no honest price, not arm's length, multi-parcel,
   more than one residential unit, sale date outside the pull window it came from.
+
+## Assessor facts (Accurate Appraisal)
+
+PropStream leaves size, finished basement and garage blank on most Walworth
+sales. `comping/assessor/accurate.py` reads the public building card from the
+Accurate Appraisal portal (contract assessor for ~110 Wisconsin municipalities,
+including Elkhorn, Delavan, Whitewater, Williams Bay and Sheboygan Falls).
+
+    comping capture rebuild --out deals/437-patricia-st --premise arv \
+        --extra deals/437-patricia-st/extra.yaml --municipality Elkhorn
+
+re-makes `deal.json` from the saved `capture.json`; it makes no PropStream visits.
+It looks up the subject, every candidate and every area row that is not plainly
+non-single-family; searches by parcel number first, then by house number and street.
+
+* Fact order: assessor, then PropStream, then listing text; `extra.yaml` always wins.
+  The subject's sources are in `subject_fact_sources`; where the user's value differs
+  from the assessor's, `subject_record_differences` keeps both and the memo notes it.
+  Comps log `fact sources: ...` and the assessor card (grade, kitchen/bath condition).
+* Garage stalls are estimated from garage sq ft (240 sf a stall; 484 -> 2).
+* The assessor's sale Valid/Invalid mark: an Invalid sale is screened out as not
+  arm's length (logged, kept in the reject list). A Valid mark never overrides a
+  PropStream non-arm's-length deed type; it is logged.
+* Pacing 3-5 s per request, one headless browser. Every record is cached in
+  `<data dir>/assessor/accurate/<municipality>/<parcel>.json` (misses too), so a
+  parcel is fetched once. A CAPTCHA, block page, HTTP error or unknown page stops
+  the run (exit 3). Owner names and mailing addresses are never stored.

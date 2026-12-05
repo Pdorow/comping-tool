@@ -1,0 +1,40 @@
+# Comping tool
+
+Produces a comp analysis for a single-family house: market as-is value, ARV for a
+defined rehab scope, and a maximum offer. It is a comp analysis, not an appraisal.
+
+- Method: `docs/knowledge-base.md` (v1.1). Build spec: `docs/SPEC.md`.
+- All arithmetic runs in `comping/compute` and is unit-tested against the
+  knowledge base's worked example (`tests/test_kb13.py`).
+- Data lives in a local SQLite file and photo folder under `data/` (not in git).
+  The tool connects to no other database.
+
+## Setup
+
+```
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[vision,dev]"
+python -m pytest -q
+export ANTHROPIC_API_KEY=...        # only needed for photo condition rating
+```
+
+## Use
+
+```
+comping rates check            # lists adjustment lines that still have no starter rate
+comping run deal.json          # runs the 12 gates, stores the run, prints the memo
+comping review RUN_ID          # writes an HTML page and a YAML file to confirm ratings
+comping apply-review FILE.yaml
+comping backtest DIR/          # hold-out accuracy on sold houses with the price hidden
+```
+
+A deal file is the JSON described in `docs/SPEC.md` section 4. The PropStream
+browser worker will write these files; they can also be written by hand.
+
+## Rates
+
+Time and square-footage rates are derived per deal from the area sales in the
+deal file. Every other line comes from `rates/starter_rates.yaml`, which ships
+empty on purpose: the knowledge base forbids using its illustrative numbers.
+A run stops and names the line when it needs a rate that is not there.
+Starter-sheet rates cap the confidence grade (rule R20).

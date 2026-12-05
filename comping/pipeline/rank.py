@@ -1,0 +1,132 @@
+"""Comp ranking and selection (KB 6.3, 6.4, 6.5). Pure: no I/O.
+
+The score is additive and every part is reported, so a reviewer can see why a
+comp ranked where it did:
+- same subdivision: +2
+- condition vs the premise's valued condition: same +3, one step +1, else -1
+- each differing feature (GLA beyond 5%, full baths, half baths, finished
+  basement sf, garage stalls): -1
+- recency of contract date: <= 3 mo +2, <= 6 mo +1, <= 12 mo 0, older -1
+- distance: <= 0.5 mi +2, <= 1 mi +1, <= 2 mi 0, farther -1, unknown 0
+- verification: +0.5 each for known concessions, a stated (not estimated)
+  contract date, and a non-empty verification log
+"""
+from __future__ import annotations
+
+from datetime import date
+
+from comping.compute import bracketing, effective_contract_date, months_between
+from comping.models import CONDITIONS, Comp, Subject
+
+GLA_SAME_BAND = 0.05
+
+
+def score_comp(comp: Comp, subject: Subject, premise: str,
+               effective_date: date) -> tuple[float, dict]:
+    parts: dict[str, float] = {}
+    parts["same_subdivision"] = 2.0 if comp.same_subdivision else 0.0
+
+    sc = subject.valued_condition(premise)
+    if comp.condition in CONDITIONS and sc in CONDITIONS:
+        steps = abs(CONDITIONS.index(comp.condition) - CONDITIONS.index(sc))
+        parts["condition_match"] = 3.0 if steps == 0 else (1.0 if steps == 1 else -1.0)
+    else:
+        parts["condition_match"] = -1.0
+
+    sch, cch = subject.valued_characteristics(premise), comp.characteristics
+    diff = 0
+    if sch.gla_sf and cch.gla_sf is not None and abs(cch.gla_sf - sch.gla_sf) / sch.gla_sf > GLA_SAME_BAND:
+        diff += 1
+    for attr in ("baths_full", "baths_half", "bsmt_finished_sf", "garage_stalls"):
+        sv, cv = getattr(sch, attr), getattr(cch, attr)
+        if sv is not None and cv is not None and sv != cv:
+            diff += 1
+    parts["differing_features"] = -float(diff)
+
+    try:
+        contract, est = effective_contract_date(comp)
+        age = months_between(contract, effective_date)
+    except ValueError:
+        est, age = True, None
+    if age is None:
+        parts["recency"] = -1.0
+    elif age <= 3:
+        parts["recency"] = 2.0
+    elif age <= 6:
+        parts["recency"] = 1.0
+    elif age <= 12:
+        parts["recency"] = 0.0
+    else:
+        parts["recency"] = -1.0
+
+    d = comp.distance_mi
+    if d is None:
+        parts["distance"] = 0.0
+    elif d <= 0.5:
+        parts["distance"] = 2.0
+    elif d <= 1.0:
+        parts["distance"] = 1.0
+    elif d <= 2.0:
+        parts["distance"] = 0.0
+    else:
+        parts["distance"] = -1.0
+
+    v = 0.0
+    if comp.concessions_usd is not None:
+        v += 0.5
+    if not est:
+        v += 0.5
+    if comp.verification_log:
+        v += 0.5
+    parts["verification"] = v
+    return float(sum(parts.values())), parts
+
+
+def rank(comps: list[Comp], subject: Subject, premise: str,
+         effective_date: date) -> list[tuple[Comp, float]]:
+    """Comps sorted best first (score desc, then comp_id for a stable order)."""
+    scored = [(c, score_comp(c, subject, premise, effective_date)[0]) for c in comps]
+    return sorted(scored, key=lambda t: (-t[1], t[0].comp_id))
+
+
+def select_used(ranked: list[tuple[Comp, float]], subject: Subject, premise: str, *,
+                min_n: int = 3, max_n: int = 6) -> tuple[list[Comp], list[str]]:
+    """Pick 3-6 comps: the top ``min_n``, then the best-ranked comp that brackets
+    each unbracketed feature (KB 6.4), then any remaining comp tied with the
+    weakest of the first picks. Returns (used, notes)."""
+    notes: list[str] = []
+    picks = [c for c, _ in ranked[:min_n]]
+    rest = [(c, s) for c, s in ranked[min_n:]]
+    if len(picks) < min_n:
+        return picks, notes
+
+    def bracket(cs):
+        return bracketing(cs, subject, premise)
+
+    for feature in ("gla", "condition", "baths", "garage", "bsmt_finish"):
+        while len(picks) < max_n:
+            b = bracket(picks)[feature]
+            if b["bracketed"]:
+                break
+            found = None
+            for c, s in rest:
+                nb = bracket(picks + [c])[feature]
+                if ((nb["superior"] and not b["superior"])
+                        or (nb["inferior"] and not b["inferior"])):
+                    found = c
+                    break
+            if found is None:
+                notes.append(f"{feature} not bracketed: no candidate on the missing side")
+                break
+            picks.append(found)
+            rest = [(x, y) for x, y in rest if x.comp_id != found.comp_id]
+            notes.append(f"added {found.comp_id} to bracket {feature} (KB 6.4)")
+
+    floor = min(s for c, s in ranked[:min_n])
+    for c, s in rest:
+        if len(picks) >= max_n:
+            break
+        if s >= floor:
+            picks.append(c)
+            notes.append(f"added {c.comp_id} (score {s:g} ties the top picks)")
+    return picks, notes

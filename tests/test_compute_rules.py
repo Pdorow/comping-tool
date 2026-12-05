@@ -260,7 +260,7 @@ def test_reconcile_point_clamped_and_range():
     rec = reconcile(rows, [comp(x) for x in "abc"],
                     weights_override={"a": 0.5, "b": 0.4, "c": 0.1})
     assert rec.point == 294000
-    assert (rec.range_low, rec.range_high) == (294000, 310000)   # range widened to hold the point
+    assert (rec.range_low, rec.range_high) == (247000, 310000)   # holds the point, splits the gap to c
     assert rec.weight_reasons["a"] == "manual override"
 
 

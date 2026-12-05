@@ -121,7 +121,8 @@ def test_reconciliation(grid):
     assert rec.weighted_value == pytest.approx(333440, abs=1e-6)
     assert rec.point == 333000
     # range over comps with weight >= 0.15 (C1, C2, C4), inside the adjusted min/max
-    assert (rec.range_low, rec.range_high) == (333000, 335700)
+    # low end splits the gap toward lightly weighted C3 (KB 13.6 states 325,000-336,000)
+    assert (rec.range_low, rec.range_high) == (325950, 335700)
 
 
 def test_sensitivity_gla():

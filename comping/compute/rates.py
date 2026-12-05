@@ -82,14 +82,16 @@ def monthly_medians(sales: list[dict]) -> dict:
 
 def time_trend(sales: list[dict], effective_date: date, *, window_months: float = 18,
                min_n: int = 20) -> dict:
-    """OLS of ln(price/gla) on month index (fractional months, negative before
-    the effective date) over the window (KB 8.7, 8.8).
+    """OLS of ln(price) on ln(gla) and month index (fractional months, negative
+    before the effective date) over the window (KB 8.7, 8.8). Size is a
+    regressor, not a divisor, so a mix of small and large houses does not
+    add noise to the trend.
 
     rate_pct_per_month = (exp(slope) - 1) * 100; std_err is in the same pct
     units (delta method). usable is False when n < min_n or the fit is degenerate.
     """
     eff = _d(effective_date)
-    xs, ys = [], []
+    xs, ys, gs = [], [], []
     for s in sales:
         d, p, g = _d(s.get("date")), _num(s.get("price")), _num(s.get("gla_sf"))
         if d is None or p is None or g is None or p <= 0 or g <= 0:
@@ -98,11 +100,12 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
         if mb < 0 or mb > window_months:
             continue
         xs.append(-mb)
-        ys.append(math.log(p / g))
+        ys.append(math.log(p))
+        gs.append(math.log(g))
     n = len(xs)
     notes = []
     res = {"rate_pct_per_month": None, "std_err": None, "n": n, "t_stat": None,
-           "method": "ols ln(price/gla) ~ month index", "window_months": window_months,
+           "method": "ols ln(price) ~ ln(gla) + month index", "window_months": window_months,
            "usable": False, "note": ""}
     span = (max(xs) - min(xs)) if xs else 0.0
     if window_months < 12 or span < 12:
@@ -112,7 +115,11 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
         notes.append(f"cannot fit: n={n} or no spread in dates")
         res["note"] = "; ".join(notes)
         return res
-    X = np.column_stack([np.ones(n), np.asarray(xs)])
+    if n >= 6 and float(np.var(gs)) > 0.0:
+        X = np.column_stack([np.ones(n), np.asarray(xs), np.asarray(gs)])
+    else:
+        X = np.column_stack([np.ones(n), np.asarray(xs)])
+        ys = [y - g for y, g in zip(ys, gs)]          # ln(price/gla) when size cannot be fitted
     beta, se, _dof = _ols(X, np.asarray(ys))
     b, sb = float(beta[1]), float(se[1])
     rate = (math.exp(b) - 1.0) * 100.0

@@ -1,0 +1,105 @@
+# Starter rate sheet (Phase 1).  TEMPLATE: every value is null on purpose.
+#
+# Fill in a value only from your own local market evidence (paired sales,
+# grouped data, depreciated cost discounted for market acceptance; KB 8, 14.9).
+# Never copy a number from the knowledge base: its numbers are ILLUSTRATIVE.
+#
+# How the tool uses this file (comping/pipeline/rates_gate.py):
+# - Every row with a value loads as source "starter_sheet", level "local",
+#   is_fallback true. Each fallback line the grid uses caps the confidence grade
+#   (R20: one line -> B, two or more -> C) and is disclosed in the memo.
+# - value: null means "no rate". If a comp needs that line, the run stops with
+#   status needs_human and names the missing line. Nothing defaults to zero.
+# - gla: used only when the per-deal regression on area sales is not usable.
+# - time is never read from this sheet; it comes from the market gate
+#   (index series or a trend derived from area sales).
+# - Path: this file by default, or the file named by env COMPING_RATES_FILE,
+#   or a "rates" list inside the deal file (same row shape).
+# - Check which lines are still empty with:  comping rates check
+#
+# Row fields:
+#   line        line name (do not rename)
+#   value       number, or null
+#   unit        usd | usd_per_sf | pct (condition steps only) | ratio (concessions)
+#   basis       how the number was chosen (required when value is set)
+#   entered_by  who entered it
+
+# GLA differences at or below this many square feet get no adjustment (KB 9.1).
+# null = 0 (every difference is adjusted).
+gla_threshold_sf: null
+
+rates:
+  # Market reaction to seller concessions, as a ratio of the concession dollars
+  # (KB 3.3). If null, the grid uses 1.0 (dollar for dollar), never a positive
+  # adjustment.
+  - line: concessions
+    value: null
+    unit: ratio
+    basis: null
+    entered_by: null
+
+  # Marginal value of above-grade GLA, $ per sf. Must sit below the extraction
+  # ceiling and below the segment's average $/sf (KB 9.1, 14.9).
+  - line: gla
+    value: null
+    unit: usd_per_sf
+    basis: null
+    entered_by: null
+
+  - line: bath_full
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  - line: bath_half
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  # Finished basement area, $ per finished sf (KB 9.4).
+  - line: bsmt_finish
+    value: null
+    unit: usd_per_sf
+    basis: null
+    entered_by: null
+
+  - line: garage_stall
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  # Condition steps, one per UAD step, worse -> better (KB 9.8). unit usd, or
+  # pct of the comp's time-adjusted price. Source: median flip-pair spread for
+  # the segment, net of time (KB 14.9).
+  - line: "cond:C6->C5"
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  - line: "cond:C5->C4"
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  - line: "cond:C4->C3"
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  - line: "cond:C3->C2"
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null
+
+  - line: "cond:C2->C1"
+    value: null
+    unit: usd
+    basis: null
+    entered_by: null

@@ -94,8 +94,11 @@ def reconcile(rows: list[GridRow], comps: list[Comp], *,
     if len(heavy) < 2:
         heavy = list(adj.values())
     low, high = max(min(heavy), lo_all), min(max(heavy), hi_all)
-    # The range must contain the point (KB 10.3, 14.8 gate 9).
+    # The range must contain the point (KB 10.3, 14.8 gate 9), and each end
+    # splits the gap toward the lightly weighted comps beyond it (KB 13.6):
+    # it never passes the lowest or highest adjusted comp.
     low, high = min(low, point), max(high, point)
+    low, high = (low + lo_all) / 2.0, (high + hi_all) / 2.0
 
     return Reconciliation(weights=w, weight_reasons=reasons, weighted_value=weighted,
                           point=point, range_low=low, range_high=high)

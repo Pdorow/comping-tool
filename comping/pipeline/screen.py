@@ -1,0 +1,133 @@
+"""Candidate screening (KB 3.1, 3.7, 6.2, 11.1, 14.4 R2-R5, R10, R18, R23, 14.9).
+
+``screen`` returns one (comp, status, reason) per candidate, in input order.
+status is "used" (eligible; ranking decides which are finally used),
+"support_only" or "rejected". Every non-eligible candidate carries a reason
+naming the rule. Pure: no I/O.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date
+from typing import Optional
+
+from comping.compute import effective_contract_date, months_between
+from comping.models import CONDITIONS, Comp, Subject
+
+DISTRESSED = {"reo", "short_sale", "estate"}
+GLA_BAND = 0.25          # R5
+SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
+REJECT_AGE_MONTHS = 24   # older -> rejected
+DATA_LINES = [("gla_sf", "gla"), ("baths_full", "bath_full"), ("baths_half", "bath_half"),
+              ("bsmt_finished_sf", "bsmt_finish"), ("garage_stalls", "garage_stall")]
+
+
+def _norm(s: Optional[str]) -> str:
+    return re.sub(r"[^a-z]", "", (s or "").lower())
+
+
+def has_source_id(comp: Comp) -> bool:
+    ids = comp.source_ids or {}
+    return any(v is not None and str(v).strip() for v in ids.values())
+
+
+def _r2(comp: Comp) -> Optional[str]:
+    deed = _norm(comp.deed_type)
+    if comp.sale_type == "related_party":
+        return "R2 related-party sale"
+    if "quit" in deed:
+        return f"R2 quit claim deed ({comp.deed_type})"
+    if "sheriff" in deed:
+        return f"R2 sheriff's deed ({comp.deed_type})"
+    if comp.multi_parcel:
+        return "R2 multi-parcel sale"
+    if comp.fractional_interest:
+        return "R2 fractional interest"
+    return None
+
+
+def screen_one(comp: Comp, subject: Subject, premise: str,
+               effective_date: date) -> tuple[str, Optional[str]]:
+    support: list[str] = []
+
+    # R18
+    if not has_source_id(comp):
+        return "rejected", "R18 no source id"
+    # R2
+    why = _r2(comp)
+    if why:
+        return "rejected", why
+    # price and date
+    if comp.sale_price is None or comp.sale_price <= 0:
+        return "rejected", "no positive sale price"
+    if comp.closing_date is None:
+        return "rejected", "no closing date"
+    contract, _est = effective_contract_date(comp)
+    if contract > effective_date:
+        return "rejected", (f"contract date {contract} is after the effective date "
+                            f"{effective_date} (not known as of the effective date)")
+    if comp.closing_date > effective_date:
+        support.append(f"closed {comp.closing_date}, after the effective date (pending then)")
+    # arm's-length unclear
+    if comp.sale_type == "other":
+        support.append("arm's-length status unclear (KB 14.9): support only until verified")
+    if premise == "arv" and comp.sale_type == "investor":
+        support.append("investor sale is an as-is investor price, not a retail ARV comp (KB 3.1)")
+    # R4
+    if comp.crosses_boundary and comp.location_adj_usd is None:
+        return "rejected", "R4 crosses a boundary with no supported location adjustment"
+    # R5
+    sg = subject.valued_characteristics(premise).gla_sf
+    cg = comp.characteristics.gla_sf
+    if sg is None or cg is None:
+        support.append("R5 GLA unknown, cannot check the +/-25% band")
+    elif sg > 0 and abs(cg - sg) / sg > GLA_BAND:
+        support.append(f"R5 GLA {cg:g} sf is outside +/-25% of the subject's {sg:g} sf")
+    # condition at sale
+    if comp.condition is None:
+        if premise == "arv":
+            return "rejected", "no condition rating at sale: cannot be an ARV comp (KB 14.9)"
+        support.append("no condition rating at sale: support only for as-is (KB 14.9)")
+    # R23
+    if premise == "arv" and comp.condition_confidence in ("inferred_weak", "none"):
+        support.append(f"R23 condition evidence '{comp.condition_confidence}' is weaker than "
+                       "inferred_strong")
+    # age
+    age = months_between(contract, effective_date)
+    if age > REJECT_AGE_MONTHS:
+        return "rejected", f"contract {age:.1f} months before the effective date (> 24)"
+    if age > SUPPORT_AGE_MONTHS:
+        support.append(f"contract {age:.1f} months before the effective date (> 12)")
+    # R3
+    if comp.sale_type in DISTRESSED and (comp.condition is None
+                                         or comp.condition_confidence == "none"):
+        support.append(f"R3 {comp.sale_type} sale without a condition-at-sale rating")
+    # condition tier (KB 6.2, 11.1)
+    sc = subject.valued_condition(premise)
+    if comp.condition in CONDITIONS and sc in CONDITIONS:
+        steps = abs(CONDITIONS.index(comp.condition) - CONDITIONS.index(sc))
+        # KB 6.2 allows one condition step with an adjustment (KB 13 uses a C4
+        # comp in a C3 ARV grid). Ranking prefers an exact match (KB 11.1).
+        if steps > 1:
+            support.append(f"KB 6.2 condition {comp.condition} is more than one step from the "
+                           f"subject's {sc}")
+    # R10 finish tier
+    if (premise == "arv" and subject.finish_tier and comp.finish_tier
+            and comp.finish_tier != subject.finish_tier):
+        support.append(f"R10 finish tier {comp.finish_tier} differs from the funded scope "
+                       f"({subject.finish_tier})")
+    # data gaps: a used comp must be computable on every line the subject has
+    sch = subject.valued_characteristics(premise)
+    for attr, line in DATA_LINES:
+        if getattr(sch, attr) is not None and getattr(comp.characteristics, attr) is None:
+            support.append(f"data gap: comp {line} unknown")
+
+    if support:
+        return "support_only", "; ".join(support)
+    return "used", None
+
+
+def screen(candidates: list[Comp], subject: Subject, premise: str,
+           effective_date: date) -> list[tuple[Comp, str, Optional[str]]]:
+    """Apply the screening rules in order (SPEC 4). See module docstring."""
+    return [(c, *screen_one(c, subject, premise, effective_date)) for c in candidates]

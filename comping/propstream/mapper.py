@@ -11,6 +11,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+from comping.attachment import classify as classify_attachment
 from comping.models import Characteristics, Comp, Subject
 
 CENTRAL = ZoneInfo("America/Chicago")
@@ -271,7 +272,7 @@ def _address(detail: dict) -> str:
 def subject_from_detail(detail: dict) -> Subject:
     detail = detail or {}
     return Subject(
-        address=_address(detail),
+        address=_address(detail) or _address(row),
         parcel_id=_first(detail.get("apn"), detail.get("apnUnformatted")),
         lat=_num(detail.get("latitude")), lon=_num(detail.get("longitude")),
         subdivision=detail.get("subdivision") or None,
@@ -504,6 +505,10 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
             log.append("assessor lists no sale within 45 days of this closing")
     if ch.gla_sf is None:
         log.append("GLA unknown: no assessor, public-record or MLS square footage")
+    att, att_src, att_ev = classify_attachment(row, detail, assessor,
+                                               year_built=ch.year_built, lot_acres=ch.lot_acres)
+    ch.attachment = att
+    log.append(f"attachment: {att} ({att_src}{': ' + att_ev if att_ev else ''})")
     lat = _num(_first(detail.get("latitude"), row.get("latitude")))
     lon = _num(_first(detail.get("longitude"), row.get("longitude")))
     sub = _first(detail.get("subdivision"), row.get("subdivision"))
@@ -515,7 +520,7 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
                     "listing_id": _first(detail.get("mlsListingId")),
                     "parcel": _first(detail.get("apn"), row.get("apn")),
                     "retr_doc": (txn or {}).get("documentNumber")},
-        address=_address(detail),
+        address=_address(detail) or _address(row),
         lat=lat, lon=lon, subdivision=sub or None,
         sale_price=sale["price"], closing_date=closing,
         contract_date=None, contract_date_estimated=True,
@@ -682,6 +687,11 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
                         "bsmt_finished_sf": ch.bsmt_finished_sf, "condition": None,
                         "year_built": ch.year_built, "lot_acres": ch.lot_acres,
                         "units": int(units) if units is not None else None,
+                        "attachment": ch.attachment,
+                        "attachment_source": next((x.split(" (", 1)[1].rstrip(")")
+                                                   for x in c.verification_log
+                                                   if x.startswith("attachment: ")), None),
+                        "address": c.address or None,
                         "facts_from": ("assessor" if (assessor.get(pid) or {}).get("found")
                                        else "propstream")})
     return out, rej
@@ -820,6 +830,11 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     srec = assessor.get(sid)
     subject.characteristics, fact_sources = merge_facts(subject.characteristics, None,
                                                         details[sid], srec)
+    att, att_src, att_ev = classify_attachment(
+        None, details[sid], srec, year_built=subject.characteristics.year_built,
+        lot_acres=subject.characteristics.lot_acres)
+    subject.characteristics.attachment = att
+    fact_sources["attachment"] = f"{att_src}{': ' + att_ev if att_ev else ''}"
     subj = subject.to_dict()
     extra = dict(strip_pii(extra or {}))
     xs = dict(extra.pop("subject", None) or {})

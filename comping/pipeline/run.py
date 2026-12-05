@@ -270,6 +270,16 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         status[c.comp_id] = {"status": "used", "reason": None}
     res["used"] = used
     res["rows"] = rows
+    att_unadj = {r.comp_id: [u for u in r.unadjusted if u.startswith("attached")]
+                 for r in rows}
+    att_unadj = {k: v for k, v in att_unadj.items() if v}
+    if att_unadj:
+        L = (info.get("lines") or {}).get("attached") or {}
+        res["attachment_unadjusted"] = att_unadj
+        res["flags"].append(
+            f"attachment: {len(att_unadj)} used comp(s) differ from the subject on zero lot line "
+            f"vs detached and are not adjusted (no measured rate: "
+            f"{L.get('why_not_derived') or 'not derived'}); grade capped at C")
 
     missing: dict[str, list[str]] = {}
     for r in rows:
@@ -343,6 +353,11 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     g1, why1 = apply_caps(g0, rt, used, premise, subject_interior_seen=interior_seen,
                           has_scope=has_scope, market_thin_or_fast=market_flag,
                           used_lines=used_lines)
+    if res.get("attachment_unadjusted"):
+        change = GRADES.index(g1) < GRADES.index("C")
+        g1 = "C" if change else g1
+        why1 = why1 + ["attachment difference left unadjusted (no measured attached rate): "
+                       "cap C" + ("" if change else " (no change)")]
     if provisional:
         if GRADES.index(g1) < GRADES.index("C"):
             g1 = "C"
@@ -581,6 +596,10 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                  "comps": [], "rates_used": [], "candidates": [],
                  "fact_sources": (deal.get("fact_sources")
                                   if isinstance(deal.get("fact_sources"), dict) else None),
+                 "subject_attachment": {
+                     "type": ((deal.get("subject") or {}).get("characteristics") or {}).get(
+                         "attachment"),
+                     "source": (deal.get("subject_fact_sources") or {}).get("attachment")},
                  "code_version": row["code_version"]}
 
     def finish(status: str) -> dict:

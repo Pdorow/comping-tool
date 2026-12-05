@@ -286,6 +286,20 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
               "finished bsmt sf")
     diff_line("garage_stall", sc.garage_stalls, cc.garage_stalls, "garage_stall", "stall")
 
+    # attachment: zero lot line (1) vs detached (0). Only a measured rate is
+    # applied; otherwise the difference is listed as unadjusted (the run flags it
+    # and caps the grade). Condo / unknown on either side: no line.
+    ind = {"zero_lot_line": 1, "detached": 0}
+    sa, ca = ind.get(sc.attachment), ind.get(cc.attachment)
+    if sa is not None and ca is not None and sa != ca:
+        d = sa - ca
+        r = _rate(rates, "attached")
+        what = f"{cc.attachment} comp -> {sc.attachment} subject"
+        if r is None:
+            unadjusted.append(f"attached {d:+d} ({what}; no measured rate; not adjusted)")
+        else:
+            prop("attached", d * float(r.value), f"{what} @ {r.value:,.0f}", "attached")
+
     # 6. totals
     adjusted = clean(time_adjusted + prop_total)
     net = clean(adjusted - price)

@@ -161,6 +161,10 @@ def feature_rates(sales, *, effective_date, time_rate_pct_per_month=0.0, price_l
     # value_usd at price_level (default sample median; GLA: elasticity x level / GLA),
     # usable (right sign, |t| >= 2, n >= min_n, GLA $/sf < median $/sf), reason, and a
     # grouped-data check; > 2x disagreement -> weak_support (still usable).
+    # attached: a 0/1 indicator (zero lot line = 1, detached = 0; condo / unknown rows
+    # left out of it), no sign rule. It enters the model only with >= 5 sales on each
+    # side (MIN_GROUP_N); with fewer it stays out (so it cannot move the other lines or
+    # the trim) and a side fit reports pct / t / n for information (diagnostic True).
 def subject_price_level(sales, subject_gla, *, effective_date=None,
                         time_rate_pct_per_month=0.0) -> dict
     # median time-adjusted price within +/-25% of subject GLA if >= 10 sales, else all
@@ -247,9 +251,17 @@ Input: a deal file (JSON), the contract the browser worker will later emit:
  rejected for arv, support_only for as_is (14.9); R23 arv and confidence weaker than
  inferred_strong -> support_only; contract date older than 12 months -> support_only (24 -> rejected);
  R3 reo/short_sale/estate need a condition rating else support_only.
+Attachment (`comping/attachment.py`, on Characteristics.attachment: detached /
+ zero_lot_line / condo / unknown; set by the mapper for subject, candidates and area sales
+ with its source; extra.yaml overrides the subject): a condo comp is rejected for a
+ non-condo subject. When the subject is zero lot line or detached and >= 3 eligible
+ comps share its type, eligible comps of the other type become support_only; with fewer
+ they stay eligible, the grid applies the derived `attached` rate (usd, derived only, no
+ starter row) when usable (|t| >= 2, >= 5 sales a side) and otherwise lists the
+ difference in `row.unadjusted`; run.py then flags it and caps the grade at C.
 `rank.py`: `rank(comps, subject, premise, effective_date) -> list[(comp, score)]` KB 6.3: transparent
  additive score (same subdivision, condition match to premise, count of differing features,
- recency, distance, verification). Pick top 3-6 `used` ensuring bracketing where possible.
+ attachment mismatch -3, recency, distance, verification); same-attachment comps sort first. Pick top 3-6 `used` ensuring bracketing where possible.
 `rates_gate.py`: build the RateTable for the run: time from `time_series` if present, else
  `compute.time_trend(area_sales)` when usable and R7 says adjust, else Rate time=0 with the
  analysis in basis. Property lines: `compute.feature_rates(area_sales)` converted to dollars

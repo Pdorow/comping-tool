@@ -12,6 +12,7 @@ EXPECTED_UNITS: dict[str, tuple[str, ...]] = {
     "bath_full": ("usd",),
     "bath_half": ("usd",),
     "garage_stall": ("usd",),
+    "attached": ("usd",),
 }
 CONDITION_STEP_UNITS = ("usd", "pct")
 

@@ -20,6 +20,7 @@ SALE_TYPES = ["arms_length", "reo", "short_sale", "estate", "investor",
 PURPOSES = ["offer", "arv_for_lender", "as_is", "rental", "teardown_check"]
 PREMISES = ["as_is", "arv"]
 CANDIDATE_STATUS = ["used", "support_only", "rejected"]
+ATTACHMENTS = ["detached", "zero_lot_line", "condo", "unknown"]
 GRADES = ["A", "B", "C", "D"]                              # best -> worst
 
 
@@ -79,6 +80,7 @@ class Characteristics(_Base):
     year_built: Optional[int] = None
     style: Optional[str] = None            # ranch / two_story / split_level / ...
     quality: Optional[str] = None          # Q1-Q6
+    attachment: Optional[str] = None       # detached / zero_lot_line / condo / unknown
 
 
 @dataclass

@@ -58,6 +58,10 @@ STARTER_LINES = ["concessions", "gla", "bath_full", "bath_half", "bsmt_finish",
 OPTIONAL_LINES = {"concessions"}
 # Property lines derived per deal by compute.feature_rates (condition maps to the steps).
 DERIVED_LINES = ["gla", "bath_full", "bath_half", "bsmt_finish", "garage_stall"]
+# Derived only, never from the starter sheet: the zero-lot-line vs detached
+# difference. With no usable derived rate the grid leaves it unadjusted (flagged,
+# grade capped) instead of stopping the run.
+DERIVED_ONLY_LINES = ["attached"]
 PCT_OF_VALUE = "pct_of_value"
 
 MIN_T_STAT = 2.0
@@ -255,7 +259,8 @@ def _derived_basis(line: str, L: dict, fr: dict, pl_txt: str) -> str:
     else:
         what = {"bath_full": "per full bath", "bath_half": "per half bath",
                 "garage_stall": "per stall", "bsmt_finish": "per finished sf",
-                "condition": "per condition step"}[line]
+                "condition": "per condition step",
+                "attached": "zero lot line vs detached"}[line]
         pct = f"{L['pct']:+.4f}%" if line == "bsmt_finish" else f"{L['pct']:+.2f}%"
         sep = f" (se {se:.4f})" if (se is not None and line == "bsmt_finish") else (
             f" (se {se:.2f})" if se is not None else "")
@@ -368,6 +373,18 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
             rates.append(by_line[line])
             view["source"] = "starter_sheet"
             view["why_not_derived"] = why_not(L)
+        else:
+            view["source"] = "missing"
+            view["why_not_derived"] = why_not(L)
+        info["lines"][line] = view
+
+    for line in DERIVED_ONLY_LINES:
+        L = flines.get(line)
+        view = _line_view(line, L) if L else {}
+        view["n_group"] = (L or {}).get("n_group")
+        if L and L.get("usable"):
+            rates.append(derived(line, L, L["value_usd"], line))
+            view["source"] = "derived"
         else:
             view["source"] = "missing"
             view["why_not_derived"] = why_not(L)

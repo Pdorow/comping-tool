@@ -1,0 +1,373 @@
+Sales Questionnaire
+Print
+
+Property Information
+
+Parcel Number:
+
+YA 78600002
+
+ 
+
+ 
+
+ 
+
+Physical Address:
+
+516 N CHURCH ST
+
+ELKHORN, 53121
+
+ 
+
+ 
+
+Municipality:
+Elkhorn, City of
+Legal Description:
+
+ 
+
+ 
+
+ 
+
+ 
+
+Land Use:
+
+Residential
+
+ 
+
+ 
+
+ 
+
+ 
+
+Date of Inspection:
+
+2/14/2005
+
+ 
+
+ 
+
+ 
+
+ 
+
+Neighborhood: 01 - Elkhorn
+
+ 
+
+Property Photograph:
+
+The photo for this property has not yet been processed.
+
+ 
+
+Property Sketch:
+
+The sketch for this property has not yet been processed.
+
+ 
+
+Parcel Sketch and Site Map obtained from the County GIS
+
+Building Description: YA 78600002- 223400
+
+Year Built: 1/2/2002
+
+Building Type/Style:
+
+Story Height: 1.0
+
+Grade: C
+
+CDU/Overall Condition:
+
+Interior Condition: Same
+
+Kitchen Condition: Average
+
+Bath Condition: Average
+
+ 
+
+ 
+
+Exterior Wall: 04-Alum/Vinyl
+
+Bedrooms: 5
+
+Full Baths: 2
+
+Half Baths: 0
+
+Room Count: 7
+
+Basement Description: Full Basement
+
+Heating: Air Conditioning - Same Ducts
+
+Type of Fuel: Gas
+
+Type of System: Warm Air
+
+Square Footage / Attachments:
+
+Finished Basement Living Area: 1,116
+
+First Story: 1,116
+
+Basement Feature Rec. Room Area: 0
+
+ 
+
+Total Living Area:
+
+2,232
+
+ 
+
+ 
+
+Attachment Description(s):
+
+31-WD
+
+13-AFG
+
+ 
+
+Area:
+
+168
+
+576
+
+ 
+
+Feature Description(s):
+
+05-Metal Fireplace
+
+ 
+
+Area:
+
+1
+
+Permit / Construction History:
+
+Date of Permit:
+
+5/11/2003
+
+11/2/2003
+
+ 
+
+Permit Number:
+
+297-03-5B
+
+OCCUPANCY PERMI
+
+ 
+
+Permit Amount:
+
+$0
+
+$0
+
+ 
+
+Details of Permit:
+
+Building New Commercial Building
+
+Other
+
+
+Date of Sale:
+
+7/15/2010
+
+5/5/2003
+
+4/2/2008
+
+8/17/2004
+
+2/6/2025
+
+ 
+
+Sale Document:
+
+793386
+
+555354
+
+733348
+
+614166
+
+1107088
+
+ 
+
+Purchase Amount:
+
+$157,000
+
+$31,000
+
+$219,000
+
+$175,000
+
+$370,000
+
+ 
+
+Sale Validity:
+
+Valid
+
+Valid
+
+Invalid
+
+Valid
+
+Valid
+
+ 
+
+Conveyance Type:
+
+W/C D - Warrant/Condo Deed
+
+W/C D - Warrant/Condo Deed
+
+Quit claim deed
+
+W/C D - Warrant/Condo Deed
+
+W/C D - Warrant/Condo Deed
+
+ 
+
+Sale Type:
+
+Land and Improvements
+
+Land
+
+Land and Improvements
+
+Land and Improvements
+
+Land and Improvements
+
+Land Data - Land Item:
+
+Land Class: A-Residential
+
+Pricing / Unit of Measure: Square Footage
+
+Square Footage: 1,699
+
+Depth: 0
+
+Land Value: $2,200
+
+ 
+
+Land Sub-Class: A-Residential Secondary Site
+
+Acreage: 0.039
+
+Frontage:
+
+Width:
+
+ 
+
+Land Data - Land Item:
+
+Land Class: A-Residential
+
+Pricing / Unit of Measure: Square Footage
+
+Square Footage: 10,019
+
+Depth: 0
+
+Land Value: $26,600
+
+ 
+
+Land Sub-Class: A-Residential Primary Site
+
+Acreage: 0.230
+
+Frontage:
+
+Width:
+
+ 
+
+Land Data - Land Item:
+
+Land Class: A-Residential
+
+Pricing / Unit of Measure: Square Footage
+
+Square Footage: 1,699
+
+Depth: 0
+
+Land Value: $500
+
+ 
+
+Land Sub-Class: A-Residential Residual Site
+
+Acreage: 0.039
+
+Frontage:
+
+Width:
+
+ 
+
+Total Improvement Value:
+
+ 
+
+$340,700
+
+ 
+
+Total Land Value:
+
+ 
+
+$29,300
+
+ 
+
+Total Assessed Value:
+
+ 
+
+$370,000
+
+Copyright © 2026. All rights reserved.

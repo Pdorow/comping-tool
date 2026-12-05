@@ -22,7 +22,7 @@ GLA_SAME_BAND = 0.05
 
 
 def score_comp(comp: Comp, subject: Subject, premise: str,
-               effective_date: date) -> tuple[float, dict]:
+               effective_date: date, unadjusted: frozenset = frozenset()) -> tuple[float, dict]:
     parts: dict[str, float] = {}
     parts["same_subdivision"] = 2.0 if comp.same_subdivision else 0.0
 
@@ -42,6 +42,16 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
         if sv is not None and cv is not None and sv != cv:
             diff += 1
     parts["differing_features"] = -float(diff)
+    if unadjusted:     # provisional: a difference that will not be adjusted costs one more
+        attr_of = {"bath_full": "baths_full", "bath_half": "baths_half",
+                   "bsmt_finish": "bsmt_finished_sf", "garage_stall": "garage_stalls"}
+        u = 0
+        for line in unadjusted:
+            a = attr_of.get(line)
+            if a and getattr(sch, a) is not None and getattr(cch, a) is not None \
+                    and getattr(sch, a) != getattr(cch, a):
+                u += 1
+        parts["unadjusted_mismatch"] = -float(u)
 
     try:
         contract, est = effective_contract_date(comp)
@@ -83,9 +93,9 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
 
 
 def rank(comps: list[Comp], subject: Subject, premise: str,
-         effective_date: date) -> list[tuple[Comp, float]]:
+         effective_date: date, unadjusted: frozenset = frozenset()) -> list[tuple[Comp, float]]:
     """Comps sorted best first (score desc, then comp_id for a stable order)."""
-    scored = [(c, score_comp(c, subject, premise, effective_date)[0]) for c in comps]
+    scored = [(c, score_comp(c, subject, premise, effective_date, unadjusted)[0]) for c in comps]
     return sorted(scored, key=lambda t: (-t[1], t[0].comp_id))
 
 

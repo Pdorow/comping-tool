@@ -5,6 +5,41 @@ file. Nothing here calls PropStream: `capture.js` only observes the app's own
 requests, and `mapper.py` / `photos.py` are pure functions. Field names come from
 `docs/propstream-notes.md`.
 
+## Automated runner (`comping capture`)
+
+`runner.py` drives a headed Chromium (Playwright, persistent profile in
+`$COMPING_DATA_DIR/browser-profile`) through the steps below and writes
+`<out>/capture.json`, `<out>/deal.json` and `<out>/photos/`:
+
+```bash
+export COMPING_DATA_DIR=~/comping-tool/data
+comping capture deal --address "866 Steven St, Sun Prairie, WI" \
+    --out deals/866-steven-st-sun-prairie-wi --premise as_is --extra extra.yaml
+comping run deals/866-steven-st-sun-prairie-wi/deal.json
+```
+
+If PropStream shows its login page at start-up (it does after every browser
+restart) the runner waits up to 10 minutes for you to sign in by hand in that
+window; it never types or stores a password. Mid-run login pages, CAPTCHAs and
+unknown pages stop the run with `<out>/failure.png` and a non-zero exit.
+
+PropStream has no finished-basement field and no condition, so an as-is run
+needs them from you, e.g. `extra.yaml`:
+
+```yaml
+interior_seen: true
+condition: C4
+condition_confidence: photos
+subject:
+  characteristics:
+    bsmt_finished_sf: 0
+```
+
+The pulls: tight (Sold, Both, 12 months, sq ft +/-20%, 0.5 -> 1 -> 2 miles until
+10 sold sales, then +/-25%), candidates = up to `--max-candidates` rows nearest
+in size and distance whose photo viewer can be opened, then the area pull
+(2 miles, 18 months, +/-50%) in 6-month windows (split again at the 100-row cap).
+
 ## Per-deal procedure (operator driving a signed-in browser)
 
 Pacing rules: one browser session, one tab. Wait a few seconds between page
@@ -79,3 +114,64 @@ a human. Never try to solve a CAPTCHA or re-authenticate on your own.
   `arms_length` with a note in `verification_log`.
 - Candidate photos are attached only from a qualifying image set (see step 7).
 - `estimatedValue` (PropStream's AVM) is never used.
+- Area sales carry year built, lot acres, beds and units (the rate model uses ln lot and
+  year built as controls). Left out, each logged in `deal["area_sales_rejected"]` with a
+  reason (the run reports the counts): no honest price, not arm's length, multi-parcel,
+  more than one residential unit, sale date outside the pull window it came from.
+
+## Assessor facts (Accurate Appraisal, Milwaukee, Madison)
+
+`comping capture rebuild` chooses the source from each property's postal city
+(`comping/assessor/gather.py`, `source_for`): Accurate Appraisal towns, the City
+of Milwaukee's open data (`milwaukee.py`), the City of Madison's parcel layer
+(`madison.py`). Other cities keep PropStream facts and the memo says so. Coverage,
+field caveats and gaps: `docs/sources.md`. The Accurate details follow.
+
+PropStream leaves size, finished basement and garage blank on most Walworth
+sales. `comping/assessor/accurate.py` reads the public building card from the
+Accurate Appraisal portal (contract assessor for ~110 Wisconsin municipalities,
+including Elkhorn, Delavan, Whitewater, Williams Bay and Sheboygan Falls).
+
+    comping capture rebuild --out deals/437-patricia-st --premise arv \
+        --extra deals/437-patricia-st/extra.yaml     # --municipality X forces an Accurate town
+
+re-makes `deal.json` from the saved `capture.json`; it makes no PropStream visits.
+It looks up the subject, every candidate and every area row that is not plainly
+non-single-family; searches by parcel number first, then by house number and street.
+
+* Fact order: assessor, then PropStream, then listing text; `extra.yaml` always wins.
+  The subject's sources are in `subject_fact_sources`; where the user's value differs
+  from the assessor's, `subject_record_differences` keeps both and the memo notes it.
+  Comps log `fact sources: ...` and the assessor card (grade, kitchen/bath condition).
+* Garage stalls are estimated from garage sq ft (240 sf a stall; 484 -> 2).
+* The assessor's sale Valid/Invalid mark: an Invalid sale is screened out as not
+  arm's length (logged, kept in the reject list). A Valid mark never overrides a
+  PropStream non-arm's-length deed type; it is logged.
+* Pacing 3-5 s per request, one headless browser. Every record is cached in
+  `<data dir>/assessor/accurate/<municipality>/<parcel>.json` (misses too), so a
+  parcel is fetched once. A CAPTCHA, block page, HTTP error or unknown page stops
+  the run (exit 3). Owner names and mailing addresses are never stored.
+
+## Provisional runs (no photo ratings)
+
+When a comp has no photo rating, `build_deal` stores a low-confidence condition
+in `deal["condition_fallbacks"]` (comping/condition_fallback.py, rule-based, no
+API calls): listing-description phrases for that sale (only a listing dated
+within a year before the sale), assessor permits in the 3 years before, age at
+sale, and the assessor kitchen/bath condition as a weak prior. Source is
+`listing_text` (evidence phrases found) or `assessor_prior` (nothing in the text).
+
+The run uses them only when no photo or stored rating exists, and then:
+
+* labels the memo and output PROVISIONAL; status is needs_review;
+* caps the grade at C and widens the range to at least +/-8% of the point;
+* keeps `assessor_prior`-only comps support-only for ARV;
+* needs a supported condition step rate for any comp whose condition differs
+  from the subject's (none is invented), else that comp stays support-only;
+* leaves property lines with no usable rate (t < 2, n too small, wrong sign)
+  unadjusted, lists each difference per comp, ranks comps toward matching on
+  them, and shows a with/without sensitivity using the unusable estimate.
+
+Every other gate is unchanged; photo ratings replace the fallback as soon as
+they exist. Candidates whose listing for the sale says duplex / side-by-side /
+two units are rejected at intake.

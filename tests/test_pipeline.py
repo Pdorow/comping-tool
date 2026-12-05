@@ -437,7 +437,7 @@ def test_derived_rates_end_to_end_without_starter_sheet(store):
     for ln in ("gla", "bath_full", "garage_stall", "bsmt_finish", "cond:C5->C4"):
         r = rates[ln]
         assert (r["source"], r["level"], r["is_fallback"]) == ("derived", "local", False), ln
-        assert r["n"] == 400 and "t=" in r["basis"] and "price level" in r["basis"]
+        assert 388 <= r["n"] <= 400 and "t=" in r["basis"] and "price level" in r["basis"]
     assert rates["bath_full"]["effect"]["pct"] == pytest.approx(MULT_TRUE["bath_full"], abs=2.0)
     assert rates["cond:C4->C3"]["effect"]["pct"] == pytest.approx(MULT_TRUE["condition"], abs=2.5)
     # every condition step carries the same derived per-step dollars
@@ -522,3 +522,111 @@ def test_pct_of_value_rows_and_condition_step_override():
     rt3, info3 = build_rate_table(dict(deal, area_sales=[]), EFF, max_months=6)
     assert rt3.get("bath_full") is None
     assert any("no price level" in p for p in info3["problems"])
+
+
+def test_trim_reported_on_derived_rates():
+    from _synth import MULT_TREND, mult_area_sales
+    import random as _r
+    from comping.pipeline.rates_gate import build_rate_table
+    from datetime import date as _d
+    sales = mult_area_sales(_r.Random(3), 300)
+    for s in sales[:5]:
+        s["price"] *= 0.4
+    d = {"subject": {"address": "x", "characteristics": {"gla_sf": 1500}}, "premise": "as_is",
+         "area_sales": sales}
+    rt, info = build_rate_table(d, _d(2026, 12, 5), max_months=12)
+    tr = info["features"]["trim"]
+    assert tr["applied"] and tr["n_trimmed"] >= 5
+    derived = [r for r in rt.rates if r.source == "derived" and r.line != "time"]
+    assert derived and all("residual trim" in r.basis for r in derived)
+
+
+def test_area_sale_rejects_logged_in_run(store):
+    from _synth import asis_deal
+    from comping.pipeline.run import run_deal
+    d = asis_deal()
+    d["area_sales_rejected"] = [
+        {"property_id": "1", "sale_date": "2016-09-08", "reason": "sale date outside the pull window"},
+        {"property_id": "2", "sale_date": "2026-05-01", "reason": "more than one residential unit (2)"},
+        {"property_id": "3", "sale_date": "2026-04-01", "reason": "more than one residential unit (24)"}]
+    out = run_deal(d, store, rate=False)
+    assert out["area_sales_rejected"] == {"n": 3, "by_reason": {
+        "sale date outside the pull window": 1, "more than one residential unit": 2}}
+    assert any(n.startswith("area sales left out at intake: 3") for n in out["notes"])
+    assert "area sales left out at intake: 3" in out["memo_markdown"]
+    assert store.get_run(out["run_id"])["market_memo"]["area_sales_rejected"]["n"] == 3
+
+
+def test_intake_candidate_rejects_listed(store):
+    from _synth import asis_deal
+    from comping.pipeline.run import run_deal
+    d = asis_deal()
+    d["candidates_rejected"] = [{"comp_id": "ps9-2026-01-01",
+                                 "reason": "not single-family (Condominium (Residential))"}]
+    out = run_deal(d, store, rate=False)
+    rej = [c for c in out["candidates"] if c["comp_id"] == "ps9-2026-01-01"]
+    assert rej and rej[0]["status"] == "rejected" and "Condominium" in rej[0]["reason"]
+
+
+# ------------------------------------------------------------ provisional (no photos)
+
+def _text_rated(deal, source="listing_text"):
+    """Candidates lose their photo ratings; the deal carries fallback ratings at
+    the true condition instead (as condition_fallback would give)."""
+    from pathlib import Path
+    fb = {}
+    for c in deal["candidates"]:
+        cond = c.get("condition") or Path(c["photo_paths"][0]).stem.split("_")[1]
+        c["condition"], c["condition_confidence"], c["photo_paths"] = None, "none", []
+        fb[c["comp_id"]] = {"condition": cond, "source": source, "confidence": "low",
+                            "evidence": ['"test phrase"']}
+    deal["condition_fallbacks"] = fb
+    return deal
+
+
+def test_provisional_run_with_listing_text_ratings(store):
+    deal = _text_rated(mult_deal())
+    out = run_deal(deal, store, rate=False)
+    assert out["arv"] is not None, out["escalation_reasons"]
+    assert out["status"] == "needs_review"
+    assert out["provisional"]["fallback_ratings"]
+    assert out["confidence"] in ("C", "D")
+    a = out["arv"]
+    assert a["low"] <= a["point"] * 0.92 + 1000 and a["high"] >= a["point"] * 1.08 - 1000
+    assert out["arv"]["point"] == pytest.approx(MULT_TRUE_ARV, rel=0.08)
+    assert out["memo_markdown"].startswith("# PROVISIONAL")
+    assert "Provisional condition ratings" in out["memo_markdown"]
+    assert any(c["rating_status"] == "listing_text" for c in a["comps"])
+
+
+def test_assessor_prior_only_is_support_only_for_arv(store):
+    deal = _text_rated(mult_deal(), source="assessor_prior")
+    out = run_deal(deal, store, rate=False)
+    assert out["arv"] is None
+    reasons = [c["reason"] or "" for c in out["candidates"]]
+    assert any("assessor prior only" in r for r in reasons)
+
+
+def test_photo_path_untouched_when_ratings_exist(store):
+    out = run_deal(mult_deal(), store)
+    assert "provisional" not in out
+
+
+def test_skip_lines_leave_difference_unadjusted():
+    from comping.compute import build_row
+    from comping.models import Rate, RateTable
+    deal = arv_deal()
+    c = Comp.from_dict(deal["candidates"][0])
+    s = Subject.from_dict(deal["subject"])
+    s.post_rehab.baths_full = (c.characteristics.baths_full or 0) + 1
+    c.condition = s.target_condition
+    rt = RateTable(rates=[Rate(line="time", value=0.0, unit="pct_per_month"),
+                          Rate(line="gla", value=50.0, unit="usd_per_sf"),
+                          Rate(line="bath_half", value=5000.0, unit="usd"),
+                          Rate(line="bsmt_finish", value=20.0, unit="usd_per_sf"),
+                          Rate(line="garage_stall", value=10000.0, unit="usd")])
+    row = build_row(c, s, "arv", EFF, rt)
+    assert "bath_full" in row.missing_rates
+    row2 = build_row(c, s, "arv", EFF, rt, skip_lines={"bath_full"})
+    assert "bath_full" not in row2.missing_rates
+    assert any(u.startswith("bath_full +1") for u in row2.unadjusted)

@@ -200,7 +200,9 @@ def _fr(n=1500, seed=21, noise=0.08, **kw):
 def test_feature_rates_recover_multiplicative_truth():
     sales, res = _fr()
     L = res["lines"]
-    assert res["n"] == 1500 and not res["dropped"]
+    # ~1% of normal noise lies beyond 2.5 MAD: trimmed once, well under the 10% cap
+    assert res["trim"]["applied"] and 0 < res["trim"]["n_trimmed"] <= 0.03 * 1500
+    assert res["n"] == 1500 - res["trim"]["n_trimmed"] and not res["dropped"]
     assert L["gla"]["elasticity"] == pytest.approx(MULT_TRUE["gla_elasticity"], abs=0.04)
     assert L["bath_full"]["pct"] == pytest.approx(MULT_TRUE["bath_full"], abs=1.0)
     assert L["bath_half"]["pct"] == pytest.approx(MULT_TRUE["bath_half"], abs=1.5)
@@ -209,13 +211,14 @@ def test_feature_rates_recover_multiplicative_truth():
     assert L["condition"]["pct"] == pytest.approx(MULT_TRUE["condition"], abs=1.0)
     for ln, v in L.items():
         assert v["usable"], (ln, v["reason"])
-        assert v["n"] == 1500 and v["t_stat"] >= 2 and v["pct_se"] > 0
+        assert v["n"] == res["n"] and v["t_stat"] >= 2 and v["pct_se"] > 0
         assert v["check"]["available"], ln
     # dollars at the price level (default: the sample's median time-adjusted price)
     ta = [p for p, _, _ in time_adjusted_sales(sales, effective_date=SYN_EFF,
                                                time_rate_pct_per_month=MULT_TREND)]
     level = float(np.median(ta))
-    assert res["price_level"] == pytest.approx(level)
+    assert res["price_level"] == pytest.approx(level, rel=2e-3)   # median of the trimmed sample
+    level = res["price_level"]
     assert L["bath_full"]["value_usd"] == pytest.approx(L["bath_full"]["pct"] / 100 * level)
     assert L["gla"]["value_usd"] == pytest.approx(
         L["gla"]["elasticity"] * level / res["level_gla"])
@@ -263,7 +266,8 @@ def test_feature_rates_sparse_or_constant_regressor():
     res = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
     assert "known on 33%" in res["lines"]["bath_half"]["reason"]
     assert "does not vary" in res["lines"]["garage_stall"]["reason"]
-    assert res["lines"]["bath_full"]["usable"] and res["n"] == 300
+    assert res["lines"]["bath_full"]["usable"]
+    assert res["n"] == 300 - res["trim"]["n_trimmed"]
 
 
 def test_feature_rates_second_check_flags_weak_support():
@@ -298,3 +302,49 @@ def test_subject_price_level_band_or_whole_sample():
     far = subject_price_level(sales, 6000, effective_date=SYN_EFF)
     assert far["basis"] == "whole_sample" and far["n"] == 200
     assert subject_price_level([], 1500)["price_level"] is None
+
+
+# ---- residual trimming (one pass, 2.5 MAD, capped at 10%) and grouped strata
+
+def test_feature_rates_trims_a_few_dirty_sales():
+    rng = random.Random(7)
+    sales = mult_area_sales(rng, 300, noise=0.05)
+    clean = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
+    dirty = [dict(s) for s in sales]
+    for s in dirty[:8]:                       # 8 "family transfers" at 40% of value
+        s["price"] = s["price"] * 0.4
+    res = feature_rates(dirty, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
+    tr = res["trim"]
+    assert tr["applied"] and tr["n_trimmed"] >= 8 and tr["n_trimmed"] <= 30
+    assert "removed before the fit" in tr["note"]
+    assert res["lines"]["gla"]["elasticity"] == pytest.approx(
+        clean["lines"]["gla"]["elasticity"], abs=0.05)
+
+
+def test_feature_rates_trim_over_cap_is_skipped_and_weak():
+    rng = random.Random(8)
+    sales = mult_area_sales(rng, 200, noise=0.03)
+    for s in sales[:40]:                      # 20% wildly off: too dirty to trim
+        s["price"] = s["price"] * rng.choice([0.3, 2.5])
+    res = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
+    assert res["trim"]["over_cap"] and not res["trim"]["applied"]
+    assert res["n"] == 200
+    in_model = [v for v in res["lines"].values() if v["in_model"] and v["coef"] is not None]
+    assert in_model and all(v["weak_support"] for v in in_model)
+    assert all("exceeds the 10% cap" in v["check_note"] for v in in_model)
+
+
+def test_grouped_gla_check_uses_year_built_terciles_without_condition():
+    from comping.compute.rates import _grouped_check
+    rng = random.Random(9)
+    rows = []
+    for _ in range(150):
+        g = rng.uniform(1000, 2000)
+        yb = rng.choice([1950, 1980, 2010])
+        p = 200 * g ** 0.6 * (1.004 ** (yb - 1950)) * math.exp(rng.gauss(0, 0.03))
+        rows.append((p, g, {"condition": None, "year_built": yb}))
+    chk = _grouped_check("gla", rows)
+    assert chk["available"] and "year-built terciles" in chk["method"]
+    assert chk["n_strata"] >= 2
+    one = _grouped_check("gla", [(p, g, {"condition": None}) for p, g, _ in rows])
+    assert "one group" in one["method"]

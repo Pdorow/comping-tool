@@ -201,9 +201,32 @@ def subject_from_detail(detail: dict) -> Subject:
 
 # ------------------------------------------------------------------- the sale
 
+def _sale_obj_txn(o: Any) -> Optional[dict]:
+    """The photo-viewer detail (m=G) has no transactions[]; its public-record
+    sales are lastSale / priorSale objects. Shape them like a transaction."""
+    if not isinstance(o, dict) or o.get("saleAmount") in (None, ""):
+        return None
+    return {"saleDate": o.get("saleDate"), "recordingDate": o.get("recordingDate"),
+            "amount": o.get("saleAmount"),
+            "amountEstimated": bool(o.get("amountEstimated") or o.get("saleAmountEstimated")),
+            "documentNumber": o.get("documentNumber"), "documentType": o.get("documentType"),
+            "transactionType": o.get("transactionType"),
+            "purchaseMethod": o.get("purchaseMethod"),
+            "interFamily": o.get("interFamily"), "foreclosure": o.get("foreclosure"),
+            "reoSale": o.get("reoSale"), "multiParcel": o.get("multiParcel")}
+
+
+def _transactions(detail: dict) -> list:
+    tx = detail.get("transactions")
+    if isinstance(tx, list) and tx:
+        return tx
+    return [t for t in (_sale_obj_txn(detail.get("lastSale")),
+                        _sale_obj_txn(detail.get("priorSale"))) if t]
+
+
 def _usable_txns(detail: dict) -> list[tuple[date, dict]]:
     out = []
-    for t in detail.get("transactions") or []:
+    for t in _transactions(detail):
         if not isinstance(t, dict) or t.get("amountEstimated"):
             continue
         amt = _num(t.get("amount"))
@@ -227,7 +250,7 @@ def resolve_sale(row: Optional[dict], detail: Optional[dict]) -> Optional[dict]:
     row, detail = row or {}, detail or {}
     notes: list[str] = []
     txns = _usable_txns(detail)
-    n_est = sum(1 for t in detail.get("transactions") or []
+    n_est = sum(1 for t in _transactions(detail)
                 if isinstance(t, dict) and t.get("amountEstimated"))
     if n_est:
         notes.append(f"{n_est} public-record transaction(s) with estimated amount ignored")
@@ -278,18 +301,25 @@ def _classify(txn: Optional[dict], detail: dict) -> tuple[str, Optional[str], li
         notes.append("flipper flag: investor resale, kept arms_length (KB 3.1)")
     if detail.get("distressed"):
         notes.append("distressed flag set")
-    if "sheriff" in text:
+    if (txn or {}).get("interFamily"):
+        st = "related_party"
+        notes.append("public record marks an inter-family transfer")
+    elif "sheriff" in text:
+        st = "other"
+    elif re.search(r"non[- ]?arm", text):
         st = "other"
     elif "quit" in text:
         st = "other"
     elif re.search(r"personal rep|executor|administrator|estate", text):
         st = "estate"
-    elif detail.get("foreclosed") or "foreclos" in text or re.search(r"\breo\b", text):
+    elif (detail.get("foreclosed") or (txn or {}).get("foreclosure") or (txn or {}).get("reoSale")
+          or "foreclos" in text or re.search(r"\breo\b", text)):
         st = "reo"
     else:
         st = "arms_length"
     if st == "other":
-        notes.append(f"deed type '{doc}': non-market, pipeline R2 rejects")
+        notes.append(f"deed/transaction type '{doc} / {(txn or {}).get('transactionType')}': "
+                     "not a market sale")
     return st, doc, notes
 
 
@@ -526,7 +556,11 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     subject = subject_from_detail(details[sid])
     subj = subject.to_dict()
     extra = dict(strip_pii(extra or {}))
-    subj.update(extra.pop("subject", None) or {})
+    xs = dict(extra.pop("subject", None) or {})
+    xch = xs.pop("characteristics", None)
+    if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
+        subj["characteristics"] = {**(subj.get("characteristics") or {}), **xch}
+    subj.update(xs)
     for k in list(extra):
         if k in SUBJECT_KEYS:
             subj[k] = extra.pop(k)

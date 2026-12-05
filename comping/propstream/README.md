@@ -5,6 +5,41 @@ file. Nothing here calls PropStream: `capture.js` only observes the app's own
 requests, and `mapper.py` / `photos.py` are pure functions. Field names come from
 `docs/propstream-notes.md`.
 
+## Automated runner (`comping capture`)
+
+`runner.py` drives a headed Chromium (Playwright, persistent profile in
+`$COMPING_DATA_DIR/browser-profile`) through the steps below and writes
+`<out>/capture.json`, `<out>/deal.json` and `<out>/photos/`:
+
+```bash
+export COMPING_DATA_DIR=~/comping-tool/data
+comping capture deal --address "866 Steven St, Sun Prairie, WI" \
+    --out deals/866-steven-st-sun-prairie-wi --premise as_is --extra extra.yaml
+comping run deals/866-steven-st-sun-prairie-wi/deal.json
+```
+
+If PropStream shows its login page at start-up (it does after every browser
+restart) the runner waits up to 10 minutes for you to sign in by hand in that
+window; it never types or stores a password. Mid-run login pages, CAPTCHAs and
+unknown pages stop the run with `<out>/failure.png` and a non-zero exit.
+
+PropStream has no finished-basement field and no condition, so an as-is run
+needs them from you, e.g. `extra.yaml`:
+
+```yaml
+interior_seen: true
+condition: C4
+condition_confidence: photos
+subject:
+  characteristics:
+    bsmt_finished_sf: 0
+```
+
+The pulls: tight (Sold, Both, 12 months, sq ft +/-20%, 0.5 -> 1 -> 2 miles until
+10 sold sales, then +/-25%), candidates = up to `--max-candidates` rows nearest
+in size and distance whose photo viewer can be opened, then the area pull
+(2 miles, 18 months, +/-50%) in 6-month windows (split again at the 100-row cap).
+
 ## Per-deal procedure (operator driving a signed-in browser)
 
 Pacing rules: one browser session, one tab. Wait a few seconds between page

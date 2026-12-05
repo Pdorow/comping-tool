@@ -107,3 +107,52 @@ primaryImagePath.
 - Prefer reading the JSON responses (Playwright `page.on("response")`) over
   reading the table text. Use text/role locators, not CSS class names (class
   names are hashed).
+
+## Corrections from building the browser runner (2026-12-05, live)
+
+- Session: the sign-in does not survive closing the browser, even with a
+  persistent profile. The app keeps `JSESSIONID` session cookies and a
+  `sessionStorage.isLoggedIn` flag; only a long-lived `authToken` cookie is kept,
+  and it is not enough. The runner therefore waits for a manual sign-in at start.
+  The seat allows one active session: signing in elsewhere shows a "Proceed"
+  prompt that signs the other session out (a person answers it).
+- Search box: the placeholder text disappears on focus, so a placeholder locator
+  stops matching once clicked; type into the focused element. The suggestion
+  list is `role=option`. Choosing a suggestion does NOT open `/search/<id>`: it
+  centres the map and shows a property card; its "Details" button opens the
+  panel at `/search/<id>` and loads `?m=F`. Opening a property also loads
+  `/property/<id>/contact` (owner contact data: never captured).
+- Comparables defaults: the first POST has `distanceFromSubjectMax: null` (the
+  "0.5" in the Distance box is only a placeholder), squareFeet +/-20%, sale dates
+  12 months, `listingType: null` (= Both). Data Set radios are
+  `name=listingType` with values `U` (Public Record), `M` (MLS), `""` (Both).
+- Filter inputs carry `name` attributes equal to the request fields
+  (`saleDateMin`, `saleDateMax`, `squareFeetMin/Max`, `distanceFromSubjectMax`,
+  `bedroomsMin` ...). Editing one re-runs the search after a short debounce;
+  several quick edits merge into one search.
+- Row cap: a search returns at most 30 rows with no distance set and at most
+  100 rows with a distance, nearest first. The runner splits the 18-month area
+  pull into 6-month windows and splits a window again when it still returns 100.
+- Comparable rows: public-record rows are type `"U"` (not `"P"`); MLS rows are
+  `"M"`; the same sale usually appears as both. Rows also carry
+  `distanceFromSubject` (miles), `streetAddress`, `address{}`, `status` ("SOLD"),
+  `saleDate`/`saleAmount` (= lastSaleDate/lastSaleAmount), `saleAmountEstimated`,
+  `garageAvailable` (boolean only: garage stalls are unknown for area sales),
+  `pricePerSquareFoot`, `imageUrl`. A row can show an MLS sale price with a
+  much older `lastSaleDate` (e.g. MLS $290,868 with lastSaleDate 2016).
+- Results table is an ag-grid: each row has `row-id` = type + id (e.g.
+  `M1851681047`), cells have `col-id` (`imageUrl` is the camera column), and rows
+  render lazily as `.ag-body-viewport` scrolls. Rows with no photos have no camera
+  icon, so their detail cannot be loaded this way (they stay area sales only).
+- Photo viewer: the comp detail is `?m=G`. It has NO `transactions[]`; the
+  public-record sales are `lastSale` / `priorSale` objects (saleAmount, saleDate,
+  recordingDate, documentNumber, documentType, transactionType, armsLength,
+  interFamily, foreclosure, reoSale, amountEstimated, saleAmountEstimated ...).
+  The mapper now reads those when `transactions` is absent; before that fix 12
+  of 13 comps fell back to "MLS price only". The subject's `?m=F` detail does have
+  `transactions[]` (and `sales[]`). The viewer and the property panel both close
+  with `button[name=close]`; the viewer's is the last one.
+- Photos: on 2026-12-05 images.propstream.com fails because its TLS certificate
+  has expired ("certificate has expired"), so the viewer shows empty frames for
+  everyone. The runner does not bypass certificate checks; photo download stays
+  untested.

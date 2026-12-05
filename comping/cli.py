@@ -7,6 +7,9 @@
   comping apply-review file.yaml
   comping backtest dir/ [--rate]
   comping rates check
+  comping capture login
+  comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
+      [--premise as_is|arv] [--purpose offer] [--extra extra.yaml] [--max-candidates 20]
 
 Data lives under env COMPING_DATA_DIR (default ./data).
 """
@@ -138,6 +141,21 @@ def cmd_rates(args) -> int:
     return 0
 
 
+def cmd_capture(args) -> int:
+    try:
+        from comping.propstream import runner
+    except ImportError as e:  # playwright missing
+        print(f"capture needs the browser extra: pip install -e '.[browser]' ({e})",
+              file=sys.stderr)
+        return 1
+    if args.action == "login":
+        return runner.login()
+    if not args.address or not args.out:
+        print("capture deal needs --address and --out", file=sys.stderr)
+        return 1
+    return runner.deal(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="comping", description="Residential comp analysis "
                                 "(a comp analysis tool)")
@@ -166,6 +184,15 @@ def build_parser() -> argparse.ArgumentParser:
     rt = sub.add_parser("rates", help="starter rate sheet tools")
     rt.add_argument("action", choices=["check"])
     rt.set_defaults(fn=cmd_rates)
+    cp = sub.add_parser("capture", help="PropStream browser capture")
+    cp.add_argument("action", choices=["login", "deal"])
+    cp.add_argument("--address", help='"<street>, <city>, WI"')
+    cp.add_argument("--out", help="output folder, e.g. deals/<slug>")
+    cp.add_argument("--premise", choices=["as_is", "arv"], default="as_is")
+    cp.add_argument("--purpose", default="offer")
+    cp.add_argument("--extra", help="YAML of user facts merged into the deal")
+    cp.add_argument("--max-candidates", type=int, default=20)
+    cp.set_defaults(fn=cmd_capture)
     return p
 
 

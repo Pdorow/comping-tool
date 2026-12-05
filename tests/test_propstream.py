@@ -185,3 +185,50 @@ def test_screen_accepts_deal(cap):
     assert all(s in ("used", "support_only", "rejected") for _, s, _ in res)
     status = {c.comp_id: s for c, s, _ in res}
     assert status["ps2004-2026-07-07"] == "rejected"
+
+
+# ---- photo-viewer detail (m=G): lastSale / priorSale instead of transactions[]
+
+def _viewer_detail(**last):
+    sale = {"saleAmount": 485000, "saleDate": 1782907200000, "recordingDate": 1783944000000,
+            "documentNumber": "2026.6112263", "documentType": "Warranty Deed",
+            "transactionType": "Arm's-length Residential transactions (Purchase/Resales)",
+            "amountEstimated": False, "saleAmountEstimated": False, "interFamily": False,
+            "foreclosure": False, "reoSale": False}
+    sale.update(last)
+    return {"propertyId": "77", "mlsListingStatus": "SOLD", "mlsSaleDate": 1782907200000,
+            "mlsListingAmount": 480000, "squareFeet": 1300, "lastSale": sale,
+            "priorSale": {"saleAmount": 319900, "saleDate": 1500000000000}}
+
+
+def test_viewer_detail_last_sale_is_the_recorded_price():
+    from comping.propstream import comp_from
+    c = comp_from(None, _viewer_detail())
+    assert c.sale_price == 485000 and c.unresolved_issue is None
+    assert c.source_ids["retr_doc"] == "2026.6112263"
+    assert c.sale_type == "arms_length"
+
+
+def test_viewer_detail_non_arms_length_and_inter_family():
+    from comping.propstream import comp_from
+    assert comp_from(None, _viewer_detail(transactionType="Non-Arm's length")).sale_type == "other"
+    assert comp_from(None, _viewer_detail(interFamily=True)).sale_type == "related_party"
+    assert comp_from(None, _viewer_detail(reoSale=True)).sale_type == "reo"
+
+
+def test_viewer_detail_estimated_sale_amount_is_not_a_price():
+    from comping.propstream import comp_from
+    c = comp_from(None, _viewer_detail(saleAmountEstimated=True))
+    assert c.unresolved_issue is not None and c.sale_price == 480000   # MLS figure, flagged
+
+
+def test_extra_subject_characteristics_are_merged():
+    import json
+    from pathlib import Path
+    from comping.propstream import build_deal
+    cap = json.loads((Path(__file__).parent / "fixtures/propstream/capture.json").read_text())
+    deal = build_deal(cap, subject_property_id="1000", purpose="offer", premise="as_is",
+                      effective_date="2026-12-05",
+                      extra={"subject": {"characteristics": {"bsmt_finished_sf": 0}}})
+    ch = deal["subject"]["characteristics"]
+    assert ch["bsmt_finished_sf"] == 0 and ch["gla_sf"]

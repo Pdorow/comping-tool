@@ -592,6 +592,10 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     # ---- gate 4: candidates
     comps: list[Comp] = []
     pre_rejects: list[dict] = []
+    for r in deal.get("candidates_rejected") or []:      # dropped at intake, with reason
+        if isinstance(r, dict):
+            pre_rejects.append({"comp_id": str(r.get("comp_id") or "?"), "status": "rejected",
+                                "reason": f"intake: {r.get('reason') or 'no reason given'}"})
     seen: set[str] = set()
     for i, raw in enumerate(deal.get("candidates") or []):
         try:

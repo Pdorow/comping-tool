@@ -262,3 +262,30 @@ def test_build_deal_carries_area_rejects_and_controls(cap):
                       effective_date=EFF)
     assert isinstance(deal["area_sales_rejected"], list) and deal["area_sales_rejected"]
     assert any(x["year_built"] for x in deal["area_sales"])
+
+
+def test_extra_post_rehab_fills_from_current_facts():
+    import json
+    from pathlib import Path
+    cap = json.loads((Path(__file__).parent / "fixtures/propstream/capture.json").read_text())
+    deal = build_deal(cap, subject_property_id="1000", purpose="offer", premise="arv",
+                      effective_date="2026-12-05",
+                      extra={"subject": {"post_rehab": {"bsmt_finished_sf": 600},
+                                         "target_condition": "C2"}})
+    pr, ch = deal["subject"]["post_rehab"], deal["subject"]["characteristics"]
+    assert pr["bsmt_finished_sf"] == 600 and pr["gla_sf"] == ch["gla_sf"]
+    assert deal["subject"]["target_condition"] == "C2"
+
+
+def test_is_single_family_and_area_reject():
+    from comping.propstream.mapper import area_sales_split, is_single_family
+    assert is_single_family({"landUse": "Single Family Residential"})
+    assert is_single_family({"landUse": "Residential (General) (Single)"})
+    assert is_single_family({"landUse": "Condominium (Residential)"}) is False
+    assert is_single_family({"landUse": "Residential-Vacant Land"}) is False
+    assert is_single_family({}, {"propertyTypeCode": "SFR"})
+    assert is_single_family({}) is None
+    row = {"propertyId": "9100", "type": "U", "squareFeet": 1100, "lastSaleAmount": 210000,
+           "lastSaleDate": 1773162000000, "landUse": "Condominium (Residential)"}
+    a, rej = area_sales_split([row])
+    assert not a and rej[0]["reason"] == "not single-family (Condominium (Residential))"

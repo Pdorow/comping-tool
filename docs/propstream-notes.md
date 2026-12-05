@@ -156,3 +156,17 @@ primaryImagePath.
   has expired ("certificate has expired"), so the viewer shows empty frames for
   everyone. The runner does not bypass certificate checks; photo download stays
   untested.
+- Distance: the comps search never returns rows beyond about 1 mile, whatever is
+  typed in Distance (2, 3 and 5 miles gave identical rows, max ~1.0 mi, Elkhorn
+  2026-12-05). The area pull therefore widens by months (18 -> 24), not miles.
+- With no sq ft filter (subject GLA unknown) the results mix property types:
+  condominiums, commercial, vacant land and county-owned parcels appear. Rows and
+  details carry `landUse` / `propertyTypeCode` ("SFR", "CONDO"); the runner skips
+  non-single-family rows as candidates and the mapper rejects them (logged).
+- Coverage gap (Walworth County / Elkhorn): squareFeet is null on most records,
+  including the subject (also yearBuilt, fullBathrooms). In one pull 77% of rows
+  had no squareFeet; only 3 of 14 single-family candidates had a GLA. PropStream
+  alone cannot support GLA-based adjustments there; a second source (assessor,
+  MLS or PropertyRadar) is needed for size.
+- Search box: on focus it first shows a "Recent Searches" list (also role=option);
+  wait for a suggestion that matches the typed address.

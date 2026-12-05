@@ -555,3 +555,14 @@ def test_area_sale_rejects_logged_in_run(store):
     assert any(n.startswith("area sales left out at intake: 3") for n in out["notes"])
     assert "area sales left out at intake: 3" in out["memo_markdown"]
     assert store.get_run(out["run_id"])["market_memo"]["area_sales_rejected"]["n"] == 3
+
+
+def test_intake_candidate_rejects_listed(store):
+    from _synth import asis_deal
+    from comping.pipeline.run import run_deal
+    d = asis_deal()
+    d["candidates_rejected"] = [{"comp_id": "ps9-2026-01-01",
+                                 "reason": "not single-family (Condominium (Residential))"}]
+    out = run_deal(d, store, rate=False)
+    rej = [c for c in out["candidates"] if c["comp_id"] == "ps9-2026-01-01"]
+    assert rej and rej[0]["status"] == "rejected" and "Condominium" in rej[0]["reason"]

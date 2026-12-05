@@ -124,3 +124,11 @@ def test_rank_rows_uses_app_distance_field():
     rows = [{**_row(1, 1500, None, None), "distanceFromSubject": 1.8},
             {**_row(2, 1500, None, None), "distanceFromSubject": 0.1}]
     assert [r["id"] for r in R.rank_rows(rows, subject, 2)] == [2, 1]
+
+
+def test_rank_rows_skips_non_single_family():
+    subject = {"id": "99", "gla": 1500, "lat": 43.0, "lon": -89.0}
+    rows = [{**_row(1, 1500, 43.0, -89.0), "landUse": "Condominium (Residential)"},
+            {**_row(2, 1500, 43.01, -89.0), "landUse": "Single Family Residential"},
+            {**_row(3, 1500, 43.0, -89.0), "landUse": "Commercial (General)"}]
+    assert [r["id"] for r in R.rank_rows(rows, subject, 5)] == [2]

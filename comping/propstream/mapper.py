@@ -491,6 +491,25 @@ def _details(capture: dict) -> dict:
     return out
 
 
+NON_SFR = re.compile(r"condo|commercial|vacant|land\b|county owned|duplex|triplex|"
+                     r"multi|apartment|mobile|manufactured|industrial|agricult|farm|exempt",
+                     re.I)
+
+
+def is_single_family(row: Optional[dict], detail: Optional[dict] = None) -> Optional[bool]:
+    """True / False from landUse or propertyTypeCode; None when neither is given."""
+    row, detail = row or {}, detail or {}
+    code = str(_first(detail.get("propertyTypeCode"), row.get("propertyTypeCode")) or "")
+    use = str(_first(row.get("landUse"), detail.get("landUse")) or "")
+    if use:
+        if NON_SFR.search(use):
+            return False
+        return bool(re.search(r"single|residential \(general\)", use, re.I))
+    if code:
+        return code.upper() == "SFR"
+    return None
+
+
 def _in_window(d: date, win: Optional[tuple]) -> bool:
     lo, hi = win
     return (lo is None or d >= lo) and (hi is None or d <= hi)
@@ -499,7 +518,8 @@ def _in_window(d: date, win: Optional[tuple]) -> bool:
 def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[list, list]:
     """(area_sales, rejected) from sold rows (any radius). Same price rules as
     comp_from. Left out, each with a reason in `rejected`: no honest price,
-    non-arms-length (quit claim, sheriff, estate, REO, related party ...),
+    not single-family (condo, commercial, land ... by landUse), non-arms-length
+    (quit claim, sheriff, estate, REO, related party ...),
     multi-parcel, more than one residential unit, and a sale date outside every
     pull window the row came from (e.g. an old public-record sale on a row the
     app returned for a recent MLS sale). Duplicate sales collapse.
@@ -529,7 +549,10 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[
             continue
         seen.add(key)
         units = _num(_first(r.get("residentialUnits"), (details.get(pid) or {}).get("residentialUnits")))
-        if c.sale_type != "arms_length":
+        sfr = is_single_family(r, details.get(pid))
+        if sfr is False:
+            reject(pid, c.closing_date, f"not single-family ({r.get('landUse') or '?'})")
+        elif c.sale_type != "arms_length":
             reject(pid, c.closing_date, f"not arm's length ({c.sale_type})")
         elif c.multi_parcel:
             reject(pid, c.closing_date, "multi-parcel sale")
@@ -564,7 +587,11 @@ def reject_summary(rejected: list[dict]) -> dict:
 
 # ----------------------------------------------------------------- the deal
 
-def _candidates(capture: dict, subject_property_id: str, subject: Subject) -> list[Comp]:
+def _candidates(capture: dict, subject_property_id: str, subject: Subject,
+                rejected: Optional[list] = None) -> list[Comp]:
+    """Comps for every captured detail except the subject. Non-single-family
+    properties (condo ...) and sales with no honest price go to `rejected`
+    with a reason when a list is given."""
     details = _details(capture)
     by_pid: dict[str, list[dict]] = {}
     for r in dedupe_rows(_all_rows(capture)):
@@ -574,9 +601,18 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject) -> li
         if pid == str(subject_property_id):
             continue
         rows = sorted(by_pid.get(pid, []), key=lambda r: _row_date(r) or date.min, reverse=True)
-        c = comp_from(rows[0] if rows else None, det, subject)
-        if c is not None:
-            comps.append(c)
+        row = rows[0] if rows else None
+        c = comp_from(row, det, subject)
+        if c is None:
+            if rejected is not None:
+                rejected.append({"comp_id": f"ps{pid}", "reason": "no honest price or sale date"})
+            continue
+        if is_single_family(row, det) is False:
+            if rejected is not None:
+                rejected.append({"comp_id": c.comp_id, "reason":
+                                 f"not single-family ({_first(det.get('landUse'), (row or {}).get('landUse'))})"})
+            continue
+        comps.append(c)
     return comps
 
 
@@ -618,17 +654,22 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     xch = xs.pop("characteristics", None)
     if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
         subj["characteristics"] = {**(subj.get("characteristics") or {}), **xch}
+    xpr = xs.pop("post_rehab", None)
+    if isinstance(xpr, dict):      # what changes after the scope; the rest as today
+        subj["post_rehab"] = {**(subj.get("characteristics") or {}), **xpr}
     subj.update(xs)
     for k in list(extra):
         if k in SUBJECT_KEYS:
             subj[k] = extra.pop(k)
     eff = to_date(effective_date)
+    cand_rej: list = []
     area, area_rej = area_sales_split(
         [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details)
     deal: dict = {
         "subject": subj, "purpose": purpose, "premise": premise,
         "effective_date": eff.isoformat(),
-        "candidates": [c.to_dict() for c in _candidates(capture, sid, subject)],
+        "candidates": [c.to_dict() for c in _candidates(capture, sid, subject, cand_rej)],
+        "candidates_rejected": cand_rej,
         "area_sales": area,
         "area_sales_rejected": area_rej,
         "actives": [],

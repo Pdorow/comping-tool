@@ -48,6 +48,12 @@ WIDE_MONTHS = 18
 WIDE_RADIUS = 2.0
 SQFT_PCTS = (0.20, 0.25)          # tight band first, then widened band
 WIDE_SQFT_PCT = 0.50
+MIN_AREA_SALES = 150
+# area pull: start at 2 mi / 18 months, widen one step at a time while the
+# distinct sold sales seen stay under MIN_AREA_SALES
+# (observed 2026-12-05: the app never returns rows beyond about 1 mile, whatever
+# distance is typed, so only the months step adds sales)
+AREA_LADDER = ((2.0, 18), (2.0, 24))
 ROW_CAP = 100                     # the app returns at most this many rows per search
 PAUSE_S = (2.0, 4.0)
 PHOTO_PAUSE_S = (0.8, 1.6)
@@ -142,11 +148,14 @@ def _row_num(r: dict, *keys) -> Optional[float]:
 
 
 def rank_rows(rows: list[dict], subject: dict, max_n: int) -> list[dict]:
-    """Up to max_n distinct sold rows nearest the subject in size and distance.
+    """Up to max_n distinct sold single-family rows nearest the subject in size
+    and distance.
     subject: {'id', 'gla', 'lat', 'lon'}. Score = |dGLA|/GLA + distance/2 mi."""
     gla, lat, lon = subject.get("gla"), subject.get("lat"), subject.get("lon")
     scored = []
     for r in sold_sales(rows, subject.get("id")):
+        if mapper.is_single_family(r) is False:
+            continue                       # condo, commercial, land ...: never a candidate
         sf = _row_num(r, "livingSquareFeet", "squareFeet")
         d = mapper._num(r.get("distanceFromSubject"))
         d = d if d is not None else mapper.haversine_mi(
@@ -340,15 +349,20 @@ class Runner:
         p.keyboard.press("ControlOrMeta+a")
         p.keyboard.press("Backspace")
         p.keyboard.type(address, delay=60)
+        # focusing the box first shows a "Recent Searches" list (also role=option);
+        # wait until the live suggestions include this address
         opts = p.get_by_role("option")
-        try:
-            opts.first.wait_for(state="visible", timeout=15000)
-        except Exception:
-            self.check("address suggestions")
-            self.fail(f"no suggestion list for {address!r}")
-        texts = [t.strip() for t in opts.all_inner_texts()[:10]]
-        i = match_suggestion(address, texts)
+        texts: list = []
+        i = None
+        end = time.time() + 20
+        while time.time() < end:
+            texts = [t.strip() for t in opts.all_inner_texts()[:10]]
+            i = match_suggestion(address, texts)
+            if i is not None:
+                break
+            p.wait_for_timeout(500)
         if i is None:
+            self.check("address suggestions")
             self.fail(f"no address suggestion matched {address!r}; saw {texts[:5]}")
         self.log(f"suggestion chosen: {texts[i]}")
         _pause()
@@ -627,8 +641,19 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
     sid = run.search_address(address)
     subj = mapper.subject_from_detail(run.rec.details[sid])
     gla = subj.characteristics.gla_sf
+    user_gla = mapper._num((((extra or {}).get("subject") or {}).get("characteristics") or {})
+                           .get("gla_sf"))
+    if user_gla:
+        if gla and abs(user_gla - gla) > 1:
+            run.log(f"subject GLA: PropStream {gla:g}, using {user_gla:g} from --extra")
+        elif not gla:
+            run.log(f"subject GLA: not in PropStream, using {user_gla:g} from --extra")
+        gla = user_gla
     subject = {"id": sid, "gla": gla, "lat": subj.lat, "lon": subj.lon}
     run.log(f"subject: GLA {gla}, year built {subj.characteristics.year_built}")
+    if not gla:
+        run.log("subject GLA unknown: no sq ft filter, candidates ranked by distance only "
+                "(give subject.characteristics.gla_sf in --extra)")
     run.open_comparables_tab()
     run.set_data_set_both()
 
@@ -663,22 +688,35 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
             opened += 1
     run.log(f"photo viewer opened for {opened} of {len(picks)} candidates")
 
-    # wide area pull, in windows because each search returns at most ROW_CAP rows;
-    # a window that still hits the cap is split in two once
+    # wide area pull, in windows because each search returns at most ROW_CAP rows
+    # (a window that still hits the cap is split in two once); widened one step at
+    # a time (AREA_LADDER) while fewer than MIN_AREA_SALES distinct sales are seen
     wide_band = sqft_band(gla, WIDE_SQFT_PCT)
-    todo = [(lo, hi, True) for lo, hi in area_windows(eff, WIDE_MONTHS)]
-    while todo:
-        lo, hi, may_split = todo.pop(0)
-        rows = run.apply_filters(filter_values(lo, hi, wide_band, WIDE_RADIUS),
-                                 f"area {lo}..{hi}")
-        capped = len(rows) >= ROW_CAP
-        run.log(f"area pull: {WIDE_RADIUS:g} mi, sq ft {wide_band[0]}-{wide_band[1]}, "
-                f"{lo} to {hi}: {len(rows)} rows, {len(sold_sales(rows, sid))} sold sales"
-                + (" (row cap reached" + (": splitting the window)" if may_split
-                                          else ": nearest only)") if capped else ""))
-        if capped and may_split:
-            a, b = split_window(lo, hi)
-            todo[0:0] = [(a[0], a[1], False), (b[0], b[1], False)]
+    area_seen: dict = {}
+    area_used = None
+    for miles, months in AREA_LADDER:
+        todo = [(lo, hi, True) for lo, hi in area_windows(eff, months)]
+        while todo:
+            lo, hi, may_split = todo.pop(0)
+            rows = run.apply_filters(filter_values(lo, hi, wide_band, miles),
+                                     f"area {miles:g} mi {lo}..{hi}")
+            for r in sold_sales(rows, sid):
+                area_seen[(mapper._pid(r, None), str(mapper._row_date(r)))] = 1
+            capped = len(rows) >= ROW_CAP
+            run.log(f"area pull: {miles:g} mi, sq ft {wide_band[0]}-{wide_band[1]}, "
+                    f"{lo} to {hi}: {len(rows)} rows, {len(sold_sales(rows, sid))} sold sales"
+                    + (" (row cap reached" + (": splitting the window)" if may_split
+                                              else ": nearest only)") if capped else ""))
+            if capped and may_split:
+                a_, b_ = split_window(lo, hi)
+                todo[0:0] = [(a_[0], a_[1], False), (b_[0], b_[1], False)]
+        area_used = {"miles": miles, "months": months, "distinct_sales": len(area_seen)}
+        run.log(f"area pull at {miles:g} mi / {months} months: {len(area_seen)} distinct "
+                "sold sales so far")
+        if len(area_seen) >= MIN_AREA_SALES:
+            break
+        if (miles, months) != AREA_LADDER[-1]:
+            run.log(f"fewer than {MIN_AREA_SALES} area sales: widening the area pull")
 
     capd = run.rec.capture()
     (out / "capture.json").write_text(json.dumps(capd, indent=1, default=str), encoding="utf-8")

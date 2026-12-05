@@ -261,3 +261,374 @@ def should_time_adjust(rate_pct_per_month: float, max_months: float) -> bool:
     if rate_pct_per_month is None or max_months is None:
         return False
     return abs(float(rate_pct_per_month) * float(max_months)) >= 1.0 - 1e-9
+
+
+# ------------------------------------------------------------ per-deal feature rates
+
+# Line -> (sales field, expected sign of the log-model coefficient, percent unit text).
+# condition is coded as the C index (1 = C1 best ... 6 = C6 worst), so a worse
+# condition lowers the price: expected sign -1. Its percent effect is reported as
+# the gain for ONE step better (exp(-b) - 1).
+FEATURE_LINES = ("gla", "bath_full", "bath_half", "garage_stall", "bsmt_finish", "condition")
+_FEATURE_FIELD = {"gla": "gla_sf", "bath_full": "baths_full", "bath_half": "baths_half",
+                  "garage_stall": "garage_stalls", "bsmt_finish": "bsmt_finished_sf",
+                  "condition": "condition"}
+_FEATURE_SIGN = {"gla": 1, "bath_full": 1, "bath_half": 1, "garage_stall": 1,
+                 "bsmt_finish": 1, "condition": -1}
+_FEATURE_UNIT = {"gla": "usd_per_sf", "bath_full": "usd", "bath_half": "usd",
+                 "garage_stall": "usd", "bsmt_finish": "usd_per_sf", "condition": "usd"}
+_PCT_UNIT = {"gla": "% per sf at the level GLA (elasticity / GLA)",
+             "bath_full": "% per full bath", "bath_half": "% per half bath",
+             "garage_stall": "% per stall", "bsmt_finish": "% per finished sf",
+             "condition": "% per condition step (one step better)"}
+# Extra controls used when present (no rate line is produced for them, no sign rule).
+_EXTRA_CONTROLS = {"lot_acres": "ln_lot", "year_built": "year_built"}
+
+MIN_PRESENT_SHARE = 0.8
+MIN_ABS_T = 2.0
+CHECK_FACTOR = 2.0
+
+
+def _feature_value(s: dict, line: str) -> Optional[float]:
+    v = s.get(_FEATURE_FIELD[line])
+    if line == "condition":
+        return float(CONDITIONS.index(v) + 1) if v in CONDITIONS else None
+    f = _num(v)
+    if line == "gla":
+        return math.log(f) if f is not None and f > 0 else None
+    return f
+
+
+def _extra_value(s: dict, name: str) -> Optional[float]:
+    f = _num(s.get(name))
+    if name == "lot_acres":
+        return math.log(f) if f is not None and f > 0 else None
+    return f
+
+
+def time_adjusted_sales(sales: list[dict], *, effective_date=None,
+                        time_rate_pct_per_month: float = 0.0) -> list[tuple[float, float, dict]]:
+    """[(time-adjusted price, gla, row)] for rows with a positive price and GLA.
+
+    Linear adjustment from the sale date to the effective date (KB 8.8). Rows
+    with no date are skipped only when a non-zero rate needs one.
+    """
+    rate = float(time_rate_pct_per_month or 0.0)
+    eff = _d(effective_date)
+    if rate != 0.0 and eff is None:
+        raise ValueError("effective_date is required to time-adjust prices")
+    out = []
+    for s in sales:
+        p, g = _num(s.get("price")), _num(s.get("gla_sf"))
+        if p is None or g is None or p <= 0 or g <= 0:
+            continue
+        if rate != 0.0:
+            d = _d(s.get("date"))
+            if d is None:
+                continue
+            p = p * (1.0 + rate / 100.0 * months_between(d, eff))
+        out.append((p, g, s))
+    return out
+
+
+def subject_price_level(sales: list[dict], subject_gla: Optional[float], *,
+                        effective_date=None, time_rate_pct_per_month: float = 0.0,
+                        band: float = 0.25, min_band_n: int = 10) -> dict:
+    """Price level for converting percent effects to dollars (KB 8.9 step 5).
+
+    Median time-adjusted price of area sales within +/-``band`` of the subject's
+    GLA when at least ``min_band_n`` such sales exist, else the whole-sample
+    median. Returns {price_level, median_gla, n, basis, note}; basis is
+    "subject_gla_band" or "whole_sample" (or None when there are no sales).
+    """
+    rows = time_adjusted_sales(sales, effective_date=effective_date,
+                               time_rate_pct_per_month=time_rate_pct_per_month)
+    res = {"price_level": None, "median_gla": None, "n": 0, "basis": None, "note": ""}
+    if not rows:
+        res["note"] = "no area sales with price and GLA"
+        return res
+    sg = _num(subject_gla)
+    in_band = []
+    if sg is not None and sg > 0:
+        in_band = [(p, g) for p, g, _ in rows if abs(g - sg) <= band * sg]
+    if len(in_band) >= min_band_n:
+        res.update(price_level=float(np.median([p for p, _ in in_band])),
+                   median_gla=float(np.median([g for _, g in in_band])),
+                   n=len(in_band), basis="subject_gla_band",
+                   note=f"median time-adjusted price of {len(in_band)} area sales within "
+                        f"+/-{band * 100:.0f}% of the subject GLA {sg:,.0f} sf")
+    else:
+        res.update(price_level=float(np.median([p for p, _, _ in rows])),
+                   median_gla=float(np.median([g for _, g, _ in rows])),
+                   n=len(rows), basis="whole_sample",
+                   note=(f"only {len(in_band)} area sales within +/-{band * 100:.0f}% of the "
+                         f"subject GLA (< {min_band_n}); " if sg else "subject GLA unknown; ")
+                        + f"median time-adjusted price of all {len(rows)} area sales")
+    return res
+
+
+def _grouped_check(line: str, rows: list[tuple[float, float, dict]]) -> dict:
+    """Second, independent indication for one line (KB 8.3, 8.9 step 6).
+
+    Grouped data, not regression: split the sales into a "more" and a "less"
+    group on the feature (above vs at-or-below its median value) inside strata
+    that hold the size roughly constant (GLA quartile bands; for the GLA line,
+    condition groups), take the difference of median ln(price) per stratum,
+    divide by the difference in the mean feature value, and pool the strata
+    weighted by the smaller group. Returns the per-unit log effect (``log_effect``)
+    and the same percent / elasticity scale the model reports, or available False.
+    """
+    out = {"available": False, "method": None, "log_effect": None, "pct": None,
+           "n_strata": 0, "n": 0, "note": ""}
+    data = []
+    for p, g, s in rows:
+        if line == "gla":
+            v = math.log(g)
+            stratum_key = s.get("condition") if s.get("condition") in CONDITIONS else "?"
+        else:
+            v = _feature_value(s, line)
+            stratum_key = None
+        if v is None:
+            continue
+        data.append((math.log(p), v, g, stratum_key))
+    if len(data) < 12:
+        out["note"] = f"too few sales with the feature known ({len(data)})"
+        return out
+    if line != "gla":
+        qs = np.quantile([d[2] for d in data], [0.25, 0.5, 0.75])
+        data = [(lp, v, g, int(np.searchsorted(qs, g, side="right"))) for lp, v, g, _ in data]
+    strata: dict = {}
+    for lp, v, g, k in data:
+        strata.setdefault(k, []).append((lp, v))
+    num = den = 0.0
+    used = n_used = 0
+    for k, pts in strata.items():
+        vals = np.asarray([v for _, v in pts])
+        thr = float(np.median(vals))
+        hi = [(lp, v) for lp, v in pts if v > thr]
+        lo = [(lp, v) for lp, v in pts if v <= thr]
+        if not hi:
+            hi = [(lp, v) for lp, v in pts if v >= thr]
+            lo = [(lp, v) for lp, v in pts if v < thr]
+        if len(hi) < 3 or len(lo) < 3:
+            continue
+        dv = float(np.mean([v for _, v in hi]) - np.mean([v for _, v in lo]))
+        if dv <= 0:
+            continue
+        eff = (float(np.median([lp for lp, _ in hi])) - float(np.median([lp for lp, _ in lo]))) / dv
+        w = float(min(len(hi), len(lo)))
+        num += w * eff
+        den += w
+        used += 1
+        n_used += len(hi) + len(lo)
+    if not used:
+        out["note"] = "no stratum with at least 3 sales on each side of the feature"
+        return out
+    b = num / den
+    out.update(available=True, log_effect=b, n_strata=used, n=n_used,
+               method=("median ln(price) of larger vs smaller houses within condition groups"
+                       if line == "gla" else
+                       "median ln(price) with more vs less of the feature within GLA quartile bands"))
+    out["pct"] = b if line == "gla" else (math.exp(-b if line == "condition" else b) - 1.0) * 100.0
+    return out
+
+
+# Minimum sample per line, from a simulation with 8% price noise: size and
+# condition are stable from a few dozen sales; bath, garage and basement lines
+# need about 80; the half-bath line needs about 150.
+LINE_MIN_N = {"bath_full": 80, "garage_stall": 80, "bsmt_finish": 80, "bath_half": 150}
+
+
+def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month: float = 0.0,
+                  price_level: Optional[float] = None, min_n: int = 30,
+                  level_gla: Optional[float] = None) -> dict:
+    """Every property-line rate from ONE log-price model on the area sales
+    (KB 8.4, 8.9 steps 3, 5, 6, 9).
+
+    ln(time-adjusted price) ~ ln(gla) + full baths + half baths + garage stalls
+    + finished basement sf + condition index (C1..C6 coded 1..6) [+ ln(lot acres),
+    year built when present]. A regressor enters only if it is known on >= 80% of
+    the rows and varies; the model uses the rows where every entered regressor is
+    known. A feature line whose coefficient has the wrong sign is dropped and the
+    model refit (collinearity, not a market fact).
+
+    Percent effects: exp(b) - 1 per unit (condition: exp(-b) - 1 per step better);
+    standard errors by the delta method; t = b / se(b). Dollars at ``price_level``
+    (default: the sample's median time-adjusted price): pct x price level; GLA:
+    elasticity x price level / ``level_gla`` (default the sample's median GLA),
+    a marginal $/sf at that price level and size.
+
+    A line is ``usable`` only if it is in the model with the right sign, |t| >= 2,
+    n >= min_n, and (GLA) its marginal $/sf is below the sample's median $/sf.
+    ``reason`` says why not. Each line also carries ``check``: a grouped-data
+    indication (see _grouped_check); if the two differ by more than a factor of 2
+    (or in sign) the line is marked ``weak_support`` (still usable, noted).
+
+    Returns {"lines": {line: {...}}, n, price_level, level_gla, median_ppsf,
+    regressors, dropped, method, note}.
+    """
+    rows = time_adjusted_sales(sales, effective_date=effective_date,
+                               time_rate_pct_per_month=time_rate_pct_per_month)
+    method = ("ols ln(price_time_adjusted) ~ ln(gla) + baths_full + baths_half + "
+              "garage_stalls + bsmt_finished_sf + condition_index (+ ln(lot), year_built)")
+    lines: dict = {}
+    for ln in FEATURE_LINES:
+        lines[ln] = {"line": ln, "in_model": False, "coef": None, "coef_se": None,
+                     "pct": None, "pct_se": None, "pct_unit": _PCT_UNIT[ln],
+                     "elasticity": None, "t_stat": None, "n": 0, "value_usd": None,
+                     "unit": _FEATURE_UNIT[ln], "usable": False, "reason": "",
+                     "check": None, "weak_support": False, "observed_range": None}
+    res = {"lines": lines, "n": 0, "price_level": None, "level_gla": None,
+           "median_ppsf": None, "regressors": [], "dropped": [], "method": method,
+           "note": "", "min_n": min_n}
+    if not rows:
+        for v in lines.values():
+            v["reason"] = "no area sales with price and GLA"
+        res["note"] = "no valid sales"
+        return res
+
+    # regressors present on >= 80% of rows and varying
+    candidates = [ln for ln in FEATURE_LINES] + list(_EXTRA_CONTROLS)
+    regs: list[str] = []
+    for c in candidates:
+        vals = [(_feature_value(s, c) if c in _FEATURE_FIELD else _extra_value(s, c))
+                for _, _, s in rows]
+        known = [v for v in vals if v is not None]
+        share = len(known) / len(rows)
+        if share < MIN_PRESENT_SHARE:
+            if c in lines:
+                lines[c]["reason"] = (f"not in the model: known on {share * 100:.0f}% of "
+                                      f"area sales (< {MIN_PRESENT_SHARE * 100:.0f}%)")
+            continue
+        if len(set(known)) < 2:
+            if c in lines:
+                lines[c]["reason"] = "not in the model: does not vary in the area sales"
+            continue
+        regs.append(c)
+    if "gla" not in regs:
+        res["note"] = "GLA cannot enter the model"
+        for v in lines.values():
+            v["reason"] = v["reason"] or "model not fitted: GLA unusable"
+        return res
+
+    def val(s, c):
+        return _feature_value(s, c) if c in _FEATURE_FIELD else _extra_value(s, c)
+
+    dropped: list[tuple[str, float]] = []
+    gla_wrong = False
+    while True:
+        used = [(p, g, s) for p, g, s in rows if all(val(s, c) is not None for c in regs)]
+        n = len(used)
+        p_count = len(regs) + 1
+        if n <= p_count + 1:
+            res.update(n=n, regressors=list(regs))
+            res["note"] = f"too few sales (n={n}) for {p_count} parameters"
+            for c in regs:
+                if c in lines:
+                    lines[c]["n"] = n
+                    lines[c]["reason"] = res["note"]
+            return res
+        y = np.asarray([math.log(p) for p, _, _ in used])
+        X = np.column_stack([np.ones(n)] + [np.asarray([val(s, c) for _, _, s in used])
+                                            for c in regs])
+        beta, se, _ = _ols(X, y)
+        wrong = [(c, float(beta[1 + i])) for i, c in enumerate(regs)
+                 if c in _FEATURE_SIGN and beta[1 + i] != 0
+                 and np.sign(beta[1 + i]) != _FEATURE_SIGN[c]]
+        if not wrong:
+            break
+        # drop the worst offender (largest wrong-sign t) and refit
+        if any(c == "gla" for c, _ in wrong):
+            # GLA is the backbone of the model: never drop it, refuse the model
+            gla_wrong = True
+            res["note"] = "GLA coefficient has the wrong sign; model not used"
+            break
+        worst = max(wrong, key=lambda w: abs(w[1] / (se[1 + regs.index(w[0])] or 1e-12)))
+        regs.remove(worst[0])
+        dropped.append(worst)
+
+    med_ppsf = float(np.median([p / g for p, g, _ in used]))
+    level = float(price_level) if price_level else float(np.median([p for p, _, _ in used]))
+    lg = float(level_gla) if level_gla else float(np.median([g for _, g, _ in used]))
+    res.update(n=n, price_level=level, level_gla=lg, median_ppsf=med_ppsf,
+               regressors=list(regs), dropped=[c for c, _ in dropped],
+               price_level_source="given" if price_level else "sample median")
+    for c, b in dropped:
+        if c in lines:
+            lines[c].update(n=n, coef=b, reason=(f"guardrail: wrong sign (coefficient {b:+.4f}); "
+                                                 "dropped from the model and refit (KB 8.9 step 9)"))
+    gla_ok = not gla_wrong
+
+    for i, c in enumerate(regs):
+        if c not in lines:
+            continue
+        L = lines[c]
+        b, sb = float(beta[1 + i]), float(se[1 + i])
+        sb = sb if math.isfinite(sb) and sb > 0 else None
+        # t is oriented to the percent effect: positive = the expected direction
+        t = (_FEATURE_SIGN[c] * b / sb) if sb else None
+        L.update(in_model=gla_ok, coef=b, coef_se=sb, t_stat=t, n=n)
+        vals = sorted({val(s, c) for _, _, s in used})
+        if c == "gla":
+            L["observed_range"] = [float(math.exp(vals[0])), float(math.exp(vals[-1]))]
+            L["elasticity"] = b
+            L["pct"] = b / lg * 100.0
+            L["pct_se"] = (sb / lg * 100.0) if sb else None
+            L["value_usd"] = b * level / lg
+        else:
+            if c == "condition":
+                L["observed_range"] = [CONDITIONS[int(vals[0]) - 1], CONDITIONS[int(vals[-1]) - 1]]
+                e = math.exp(-b)
+            else:
+                L["observed_range"] = [vals[0], vals[-1]]
+                e = math.exp(b)
+            L["pct"] = (e - 1.0) * 100.0
+            L["pct_se"] = (e * sb * 100.0) if sb else None
+            L["value_usd"] = (e - 1.0) * level
+        why = []
+        if c == "gla" and gla_wrong:
+            why.append(f"guardrail: wrong sign (elasticity {b:+.3f}); model not used "
+                       "(KB 8.9 step 9)")
+        elif not gla_ok:
+            why.append("model not used (GLA wrong sign)")
+        if t is None or abs(t) < MIN_ABS_T:
+            why.append(f"|t| {abs(t) if t is not None else float('nan'):.2f} < {MIN_ABS_T:g}")
+        # Small-effect lines need more sales: in thin samples the fits that pass
+        # |t| >= 2 are the ones that happened to come out too high.
+        line_min = max(min_n, LINE_MIN_N.get(c, 0))
+        if n < line_min:
+            why.append(f"n={n} < min_n={line_min}")
+        if c == "gla" and L["value_usd"] >= med_ppsf:
+            why.append(f"guardrail: marginal {L['value_usd']:.2f} $/sf is not below the median "
+                       f"{med_ppsf:.2f} $/sf (KB 8.9 step 9)")
+        L["usable"] = not why
+        L["reason"] = "; ".join(why)
+
+    # second method: grouped data (independent of the regression)
+    for c in FEATURE_LINES:
+        L = lines[c]
+        chk = _grouped_check(c, used if used else rows)
+        if chk["available"] and c == "gla":
+            chk["value_usd"] = chk["log_effect"] * level / lg
+        elif chk["available"]:
+            chk["value_usd"] = chk["pct"] / 100.0 * level
+        L["check"] = chk
+        if L["coef"] is None or not L["in_model"]:
+            continue
+        if not chk["available"]:
+            L["check_note"] = "no grouped-data check possible: " + chk["note"]
+            continue
+        model_v = L["elasticity"] if c == "gla" else L["pct"]
+        other = chk["pct"]
+        if model_v == 0 or other == 0 or (model_v > 0) != (other > 0):
+            L["weak_support"] = True
+            L["check_note"] = "grouped data disagrees in sign"
+        else:
+            ratio = abs(model_v / other)
+            L["check_ratio"] = ratio
+            if ratio > CHECK_FACTOR or ratio < 1.0 / CHECK_FACTOR:
+                L["weak_support"] = True
+                L["check_note"] = f"grouped data differs by a factor of {max(ratio, 1 / ratio):.1f} (> 2)"
+            else:
+                L["check_note"] = f"grouped data within a factor of 2 (ratio {ratio:.2f})"
+    return res

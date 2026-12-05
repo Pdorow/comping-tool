@@ -190,7 +190,8 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     while True:
         ages = [months_between(_contract(c), eff) for c in used]
         rt, info = build_rate_table(deal, eff, max_months=max(ages), area_sales=area_sales,
-                                    trend=trend)
+                                    trend=trend,
+                                    subject_gla=subject.valued_characteristics(premise).gla_sf)
         rows, errors = [], []
         for c in used:
             try:
@@ -235,9 +236,12 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
                     f"cannot compute: missing data for line '{line[5:]}' on the subject or "
                     f"comp(s) {who}")
             else:
+                key = "condition" if line.startswith("cond:") else line
+                why = ((info.get("lines") or {}).get(key) or {}).get("why_not_derived")
                 res["reasons"].append(
-                    f"cannot compute: missing rate '{line}' (no derived rate and no starter "
-                    f"sheet value) needed by comp(s) {who}")
+                    f"cannot compute: missing rate '{line}' (no derived rate"
+                    + (f": {why}" if why else "")
+                    + f"; and no starter sheet value) needed by comp(s) {who}")
         return res
 
     # gate 8: tests
@@ -356,11 +360,28 @@ def _comp_rows(res: dict) -> list[dict]:
 
 
 def _rates_used(res: dict) -> list[dict]:
+    """Rates in the table, with ``used`` and, for derived property lines, the
+    market percent effect they came from (pct, pct_unit, t_stat, check, ...)."""
     rt = res.get("rates")
     if rt is None:
         return []
     used = set(res.get("used_lines") or [])
-    return [dict(r.to_dict(), used=r.line in used) for r in rt.rates]
+    info = res.get("rate_info") or {}
+    lines = info.get("lines") or {}
+    pl = info.get("price_level") or {}
+    out = []
+    for r in rt.rates:
+        d = dict(r.to_dict(), used=r.line in used)
+        key = "condition" if r.line.startswith("cond:") else r.line
+        lv = lines.get(key)
+        if r.source == "derived" and lv:
+            d["effect"] = {k: lv.get(k) for k in ("pct", "pct_unit", "pct_se", "elasticity",
+                                                   "t_stat", "n", "weak_support", "check_pct",
+                                                   "check_usd", "check_note")}
+            d["effect"]["price_level"] = pl.get("price_level")
+            d["effect"]["price_level_basis"] = pl.get("basis")
+        out.append(d)
+    return out
 
 
 def _block(res: dict) -> Optional[dict]:

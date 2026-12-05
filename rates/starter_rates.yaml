@@ -1,26 +1,51 @@
-# Starter rate sheet (Phase 1).  TEMPLATE: every value is null on purpose.
+# Starter rate sheet: OPTIONAL LAST RESORT.  Every value is null on purpose.
+#
+# Normally no line comes from this file. Each run derives its own rates from the
+# subject's own market (comping/compute/rates.py feature_rates, KB 8.9): one
+# log-price model on the deal's area sales gives a PERCENT effect per line, which
+# the rate gate converts to dollars at the subject's price level (the median
+# time-adjusted price of area sales within +/-25% of the subject GLA, or of all
+# area sales when fewer than 10 are in that band).
+#
+# A row here is read ONLY when that line cannot be derived for the run (too few
+# area sales, the feature missing or not varying in the data, a wrong-sign or
+# insignificant coefficient, or a GLA rate above the median $/sf). Then:
+# - the row loads as source "starter_sheet", is_fallback true, and is disclosed
+#   in the memo;
+# - using it CAPS THE CONFIDENCE GRADE (R20: one fallback line -> B, two or
+#   more -> C);
+# - value: null means "no rate". If a comp needs that line and it cannot be
+#   derived, the run stops with status needs_human and names the line.
+#   Nothing defaults to zero.
+#
+# Condition steps: the derived per-step percent applies to every step equally;
+# a step given here overrides it for that step only (use it when your market's
+# steps are known to differ, e.g. C5->C4 larger than C4->C3).
 #
 # Fill in a value only from your own local market evidence (paired sales,
-# grouped data, depreciated cost discounted for market acceptance; KB 8, 14.9).
-# Never copy a number from the knowledge base: its numbers are ILLUSTRATIVE.
+# grouped data, depreciated cost discounted for market acceptance, flip-pair
+# spreads; KB 8, 14.9). Never copy a number from the knowledge base: its
+# numbers are ILLUSTRATIVE.
 #
-# How the tool uses this file (comping/pipeline/rates_gate.py):
-# - Every row with a value loads as source "starter_sheet", level "local",
-#   is_fallback true. Each fallback line the grid uses caps the confidence grade
-#   (R20: one line -> B, two or more -> C) and is disclosed in the memo.
-# - value: null means "no rate". If a comp needs that line, the run stops with
-#   status needs_human and names the missing line. Nothing defaults to zero.
-# - gla: used only when the per-deal regression on area sales is not usable.
-# - time is never read from this sheet; it comes from the market gate
-#   (index series or a trend derived from area sales).
-# - Path: this file by default, or the file named by env COMPING_RATES_FILE,
-#   or a "rates" list inside the deal file (same row shape).
-# - Check which lines are still empty with:  comping rates check
+# Units (suggested: pct_of_value, so the row scales with the subject's price level):
+#   pct_of_value  percent of the subject price level, per unit of the line
+#                 (per bath, per stall, per step; per sf for gla and bsmt_finish).
+#                 Example meaning only: 3 on bath_full = 3% of the price level per bath.
+#   usd           dollars per unit (bath_full, bath_half, garage_stall, condition steps)
+#   usd_per_sf    dollars per sf (gla, bsmt_finish)
+#   pct           condition steps only: percent of each comp's time-adjusted price
+#   ratio         concessions only
+#
+# time is never read from this sheet; it comes from the market gate (an index
+# series or a trend derived from area sales).
+# Path: this file by default, or the file named by env COMPING_RATES_FILE, or a
+# "rates" list inside the deal file (same row shape).
+# Check which lines are still empty with:  comping rates check
 #
 # Row fields:
 #   line        line name (do not rename)
 #   value       number, or null
-#   unit        usd | usd_per_sf | pct (condition steps only) | ratio (concessions)
+#   unit        see above
 #   basis       how the number was chosen (required when value is set)
 #   entered_by  who entered it
 
@@ -31,75 +56,76 @@ gla_threshold_sf: null
 rates:
   # Market reaction to seller concessions, as a ratio of the concession dollars
   # (KB 3.3). If null, the grid uses 1.0 (dollar for dollar), never a positive
-  # adjustment.
+  # adjustment. Not derived per deal.
   - line: concessions
     value: null
     unit: ratio
     basis: null
     entered_by: null
 
-  # Marginal value of above-grade GLA, $ per sf. Must sit below the extraction
-  # ceiling and below the segment's average $/sf (KB 9.1, 14.9).
+  # Marginal value of above-grade GLA. As pct_of_value: percent of the price
+  # level per sf. Must sit below the extraction ceiling and below the area's
+  # median $/sf (KB 9.1, 14.9).
   - line: gla
     value: null
-    unit: usd_per_sf
+    unit: pct_of_value      # or usd_per_sf
     basis: null
     entered_by: null
 
   - line: bath_full
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd
     basis: null
     entered_by: null
 
   - line: bath_half
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd
     basis: null
     entered_by: null
 
-  # Finished basement area, $ per finished sf (KB 9.4).
+  # Finished basement area; as pct_of_value: percent of the price level per
+  # finished sf (KB 9.4).
   - line: bsmt_finish
     value: null
-    unit: usd_per_sf
+    unit: pct_of_value      # or usd_per_sf
     basis: null
     entered_by: null
 
   - line: garage_stall
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd
     basis: null
     entered_by: null
 
-  # Condition steps, one per UAD step, worse -> better (KB 9.8). unit usd, or
-  # pct of the comp's time-adjusted price. Source: median flip-pair spread for
-  # the segment, net of time (KB 14.9).
+  # Condition steps, one per UAD step, worse -> better (KB 9.8). Source: median
+  # flip-pair spread for the segment, net of time (KB 14.9).
   - line: "cond:C6->C5"
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd, or pct
     basis: null
     entered_by: null
 
   - line: "cond:C5->C4"
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd, or pct
     basis: null
     entered_by: null
 
   - line: "cond:C4->C3"
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd, or pct
     basis: null
     entered_by: null
 
   - line: "cond:C3->C2"
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd, or pct
     basis: null
     entered_by: null
 
   - line: "cond:C2->C1"
     value: null
-    unit: usd
+    unit: pct_of_value      # or usd, or pct
     basis: null
     entered_by: null

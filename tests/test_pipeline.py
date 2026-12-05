@@ -182,8 +182,15 @@ def test_fewer_than_three_comps_needs_human(store):
     assert len(store.get_candidates(out["run_id"])) == 2
 
 
+def _no_area_garage(deal):
+    """Area sales without garage data: garage_stall cannot be derived per deal."""
+    for s in deal["area_sales"]:
+        s.pop("garage_stalls", None)
+    return deal
+
+
 def test_missing_starter_rate_needs_human_naming_line(store):
-    deal = arv_deal()
+    deal = _no_area_garage(arv_deal())
     deal["subject"]["post_rehab"]["garage_stalls"] = 3      # every comp differs on garage
     deal["rates"] = [r for r in deal["rates"] if r["line"] != "garage_stall"]
     out = run_deal(deal, store, rater=FakeRater())
@@ -193,7 +200,7 @@ def test_missing_starter_rate_needs_human_naming_line(store):
 
 
 def test_null_starter_value_is_absent(store):
-    deal = arv_deal()
+    deal = _no_area_garage(arv_deal())
     deal["subject"]["post_rehab"]["garage_stalls"] = 3
     for r in deal["rates"]:
         if r["line"] == "garage_stall":
@@ -248,7 +255,7 @@ def test_rate_false_skips_rating(store):
 # ------------------------------------------------------------------ grades / caps
 
 def test_grade_capped_when_starter_rates_used(store):
-    out = run_deal(arv_deal(), store, rater=FakeRater())
+    out = run_deal(_no_area_garage(arv_deal()), store, rater=FakeRater())
     assert out["confidence"] != "A"
     assert any(g.startswith("R20") for g in out["grade_reasons"])
     used_fb = [r for r in out["rates_used"] if r["used"] and r["is_fallback"]]
@@ -313,7 +320,8 @@ def test_rates_gate_time_and_gla():
     t = rt.get("time")
     assert t.source == "derived" and t.n == info["time"]["trend"]["n"]
     assert rt.get("gla").source == "derived"
-    starter = rt.get("bath_full")
+    assert rt.get("bath_full").source == "derived"
+    starter = rt.get("bath_half")          # synthetic area sales carry no half baths
     assert (starter.source, starter.level, starter.is_fallback) == ("starter_sheet", "local", True)
     # R7 not met over a tiny window -> flat time with the analysis in the basis
     rt2, _ = build_rate_table(deal, EFF, max_months=0.1)
@@ -410,3 +418,107 @@ def test_review_export_and_apply(store):
     again = run_deal(deal, store, rater=FakeRater())
     cands = {c["comp_id"]: c for c in again["candidates"]}
     assert cands[first["comp_id"]]["status"] == "support_only"
+
+
+# ------------------------------------------------------------------ per-deal derived rates (KB 8.9)
+
+from _synth import MULT_PCT_ROWS, MULT_TRUE, MULT_TRUE_ARV, MULT_TRUE_ASIS, mult_deal
+
+PROPERTY_LINES = ("gla", "bath_full", "bath_half", "bsmt_finish", "garage_stall")
+
+
+def test_derived_rates_end_to_end_without_starter_sheet(store):
+    deal = mult_deal()
+    out = run_deal(deal, store)
+    assert out["status"] == "complete", out["escalation_reasons"]
+    assert out["arv"]["point"] == pytest.approx(MULT_TRUE_ARV, rel=0.05)
+    assert out["market_as_is"]["point"] == pytest.approx(MULT_TRUE_ASIS, rel=0.06)
+    rates = {r["line"]: r for r in out["rates_used"]}
+    for ln in ("gla", "bath_full", "garage_stall", "bsmt_finish", "cond:C5->C4"):
+        r = rates[ln]
+        assert (r["source"], r["level"], r["is_fallback"]) == ("derived", "local", False), ln
+        assert r["n"] == 400 and "t=" in r["basis"] and "price level" in r["basis"]
+    assert rates["bath_full"]["effect"]["pct"] == pytest.approx(MULT_TRUE["bath_full"], abs=2.0)
+    assert rates["cond:C4->C3"]["effect"]["pct"] == pytest.approx(MULT_TRUE["condition"], abs=2.5)
+    # every condition step carries the same derived per-step dollars
+    assert len({rates[f"cond:C{i}->C{i - 1}"]["value"] for i in range(6, 1, -1)}) == 1
+    assert not any(g.startswith("R20") for g in out["grade_reasons"])
+    # memo shows the percent effect and the dollar figure it became
+    memo = out["memo_markdown"]
+    sect = memo[memo.index("## Rates used"):]
+    assert "%/bath" in sect and "%/stall" in sect and "elasticity" in sect
+    bf = rates["bath_full"]
+    assert f"${bf['value']:,.0f}" in sect
+    # the price level used is recorded
+    info = store.get_run(out["run_id"])["rates_used"]["info"]
+    assert info["price_level"]["basis"] == "subject_gla_band"
+    assert info["price_level"]["n"] >= 10
+
+
+def test_thin_area_sample_falls_back_to_starter_and_caps_grade(store):
+    deal = mult_deal(rates=MULT_PCT_ROWS)
+    deal["area_sales"] = deal["area_sales"][:25]
+    out = run_deal(deal, store)
+    assert out["status"] in ("complete", "needs_review"), out["escalation_reasons"]
+    rates = {r["line"]: r for r in out["rates_used"]}
+    for ln in PROPERTY_LINES:
+        r = rates[ln]
+        assert r["source"] == "starter_sheet" and r["is_fallback"], ln
+        assert r["unit"] in ("usd", "usd_per_sf")             # converted to dollars
+        assert "% of value" in r["basis"] and "price level" in r["basis"]
+    assert any(g.startswith("R20") for g in out["grade_reasons"])
+    assert out["confidence"] in ("B", "C", "D")
+    info = store.get_run(out["run_id"])["rates_used"]["info"]
+    assert "min_n=" in info["lines"]["bath_full"]["why_not_derived"]
+    assert info["price_level"]["basis"] in ("subject_gla_band", "whole_sample")
+    assert info["price_level"]["note"]                        # which one was used, recorded
+
+
+def test_no_usable_rate_and_no_starter_value_needs_human(store):
+    deal = mult_deal()
+    deal["area_sales"] = deal["area_sales"][:25]
+    out = run_deal(deal, store)
+    assert out["status"] == "needs_human"
+    gla = [r for r in out["escalation_reasons"] if "missing rate 'gla'" in r]
+    assert gla and "min_n=30" in gla[0] and "no starter sheet value" in gla[0]
+
+
+def test_wrong_sign_line_falls_back_through_the_gate():
+    deal = mult_deal()
+    from _synth import mult_area_sales
+    import random as _r
+    deal["area_sales"] = mult_area_sales(_r.Random(3), 600, effects={"bath_half": -8.0})
+    rt, info = build_rate_table(deal, EFF, max_months=6)
+    assert rt.get("bath_half") is None                         # no starter row: missing
+    assert "wrong sign" in info["lines"]["bath_half"]["why_not_derived"]
+    assert info["lines"]["bath_half"]["source"] == "missing"
+    assert rt.get("bath_full").source == "derived"
+
+
+def test_pct_of_value_rows_and_condition_step_override():
+    rows = [{"line": "bath_full", "value": 4.0, "unit": "pct_of_value", "basis": "x"},
+            {"line": "gla", "value": 0.05, "unit": "pct_of_value", "basis": "x"},
+            {"line": "cond:C5->C4", "value": 30000, "unit": "usd", "basis": "flip pairs"}]
+    deal = mult_deal(rates=rows)
+    thin = dict(deal, area_sales=deal["area_sales"][:25])
+    rt, info = build_rate_table(thin, EFF, max_months=6)
+    level = info["price_level"]["price_level"]
+    bf, g = rt.get("bath_full"), rt.get("gla")
+    assert (bf.unit, bf.is_fallback) == ("usd", True)
+    assert bf.value == pytest.approx(0.04 * level)
+    assert g.unit == "usd_per_sf" and g.value == pytest.approx(0.0005 * level)
+    assert f"{level:,.0f}" in bf.basis
+    # full sample: condition derived for every step except the one the sheet gives
+    rt2, info2 = build_rate_table(deal, EFF, max_months=6)
+    steps = info2["lines"]["condition"]["steps"]
+    assert steps["cond:C5->C4"] == "starter_sheet"
+    assert {steps[s] for s in steps if s != "cond:C5->C4"} == {"derived"}
+    assert rt2.get("cond:C5->C4").value == 30000
+    d = rt2.get("cond:C4->C3")
+    assert d.source == "derived" and d.unit == "usd"
+    assert d.value == pytest.approx(info2["lines"]["condition"]["pct"] / 100
+                                    * info2["price_level"]["price_level"])
+    # a percent row with no area sales at all cannot be converted: missing, with a problem
+    rt3, info3 = build_rate_table(dict(deal, area_sales=[]), EFF, max_months=6)
+    assert rt3.get("bath_full") is None
+    assert any("no price level" in p for p in info3["problems"])

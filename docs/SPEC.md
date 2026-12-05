@@ -151,6 +151,19 @@ def gla_rate(sales, *, time_rate_pct_per_month=0.0, effective_date=None, min_n=1
 def gla_fallback(median_price, median_gla, site_value, fixed_allowance) -> dict
     # KB 14.9 extraction ceiling; returns {ceiling, half_ceiling}
 def should_time_adjust(rate_pct_per_month, max_months) -> bool   # R7: >= ~1% over the window
+def feature_rates(sales, *, effective_date, time_rate_pct_per_month=0.0, price_level=None,
+                  min_n=30, level_gla=None) -> dict
+    # KB 8.9 steps 3, 5, 6, 9: ONE log-price model, ln(time-adjusted price) ~ ln(gla)
+    # + baths_full + baths_half + garage_stalls + bsmt_finished_sf + condition index
+    # (+ ln(lot), year_built when present); regressors known on >= 80% of rows and varying.
+    # Wrong-sign feature coefficients dropped and refit. Per line (gla, bath_full,
+    # bath_half, garage_stall, bsmt_finish, condition per step): pct, pct_se, t, n,
+    # value_usd at price_level (default sample median; GLA: elasticity x level / GLA),
+    # usable (right sign, |t| >= 2, n >= min_n, GLA $/sf < median $/sf), reason, and a
+    # grouped-data check; > 2x disagreement -> weak_support (still usable).
+def subject_price_level(sales, subject_gla, *, effective_date=None,
+                        time_rate_pct_per_month=0.0) -> dict
+    # median time-adjusted price within +/-25% of subject GLA if >= 10 sales, else all
 ```
 
 ### Required unit test: `tests/test_kb13.py`
@@ -239,10 +252,13 @@ Input: a deal file (JSON), the contract the browser worker will later emit:
  recency, distance, verification). Pick top 3-6 `used` ensuring bracketing where possible.
 `rates_gate.py`: build the RateTable for the run: time from `time_series` if present, else
  `compute.time_trend(area_sales)` when usable and R7 says adjust, else Rate time=0 with the
- analysis in basis; GLA from `compute.gla_rate(area_sales)` when usable (source derived,
- level local, n); every other line from the starter sheet `rates/starter_rates.yaml`
- (each row: line, value, unit, basis, entered_by; loaded as source starter_sheet,
- is_fallback True). A line with no rate anywhere stays missing.
+ analysis in basis. Property lines: `compute.feature_rates(area_sales)` converted to dollars
+ at the subject price level when usable (source derived, level local, n, basis with the
+ percent effect, t, n and the conversion); else the optional last-resort starter sheet
+ `rates/starter_rates.yaml` (row: line, value, unit usd / usd_per_sf / pct_of_value, basis,
+ entered_by; source starter_sheet, is_fallback True, pct_of_value converted at the price
+ level); else missing. Condition: the derived per-step percent applies to every step unless
+ the sheet gives that step.
 `run.py`: `run_deal(deal: dict, store: Store, *, rate=True, rater=None) -> dict` implementing
  KB 14.8 gates 1-12 in order and writing the run row as it goes. Stops with status
  `needs_human` and escalation reasons on: ARV without scope (R19), < 3 used comps (R1),

@@ -1,0 +1,577 @@
+{
+ "details": {
+  "1000": {
+   "propertyId": "1000",
+   "address": {
+    "streetAddress": "100 Test St",
+    "cityName": "Testville",
+    "stateCode": "WI",
+    "zip": "53000",
+    "fips": "55025"
+   },
+   "apn": "0709-1000",
+   "subdivision": "Maple Grove",
+   "latitude": 43.0,
+   "longitude": -89.4,
+   "livingSquareFeet": 1500,
+   "squareFeet": 1600,
+   "bedrooms": 3,
+   "bathrooms": 2.5,
+   "fullBathrooms": 2,
+   "yearBuilt": 1978,
+   "lotAcres": 0.25,
+   "basementSquareFeet": 700,
+   "parkingSpaces": 2,
+   "garageType": "Attached Garage",
+   "constructionStyle": "Ranch",
+   "propertyTypeCode": "SFR",
+   "multiParcel": false,
+   "ownerName": "Test Person",
+   "ownerMailingAddress": {
+    "streetAddress": "1 Nowhere"
+   },
+   "lenderName": "Fake Bank"
+  },
+  "2001": {
+   "propertyId": "2001",
+   "address": {
+    "streetAddress": "201 Test St",
+    "cityName": "Testville",
+    "stateCode": "WI",
+    "zip": "53000",
+    "fips": "55025"
+   },
+   "apn": "0709-2001",
+   "subdivision": "Maple Grove",
+   "latitude": 43.003,
+   "longitude": -89.4,
+   "livingSquareFeet": 1500,
+   "squareFeet": 1600,
+   "bedrooms": 3,
+   "bathrooms": 2.5,
+   "fullBathrooms": 2,
+   "yearBuilt": 1978,
+   "lotAcres": 0.25,
+   "basementSquareFeet": 700,
+   "parkingSpaces": 2,
+   "garageType": "Attached Garage",
+   "constructionStyle": "Ranch",
+   "propertyTypeCode": "SFR",
+   "multiParcel": false,
+   "ownerName": "Test Person",
+   "ownerMailingAddress": {
+    "streetAddress": "1 Nowhere"
+   },
+   "lenderName": "Fake Bank",
+   "mlsListingStatus": "SOLD",
+   "mlsSaleDate": 1789059600000,
+   "mlsListingAmount": 301000,
+   "mlsListingId": "MLS201",
+   "transactions": [
+    {
+     "saleDate": 1789232400000,
+     "recordingDate": 1789923600000,
+     "amount": 300000,
+     "amountEstimated": false,
+     "documentNumber": "D-2001",
+     "documentType": "Warranty Deed",
+     "transactionType": "Resale",
+     "buyerName": "X",
+     "sellerName": "Y"
+    },
+    {
+     "saleDate": 1430499600000,
+     "recordingDate": 1430845200000,
+     "amount": 150000,
+     "amountEstimated": false,
+     "documentNumber": "D-OLD",
+     "documentType": "Warranty Deed",
+     "transactionType": "Resale",
+     "buyerName": "X",
+     "sellerName": "Y"
+    }
+   ],
+   "details": "Charming ranch. Call 608-555-0199 or agent@example.com for a showing.",
+   "imageSets": [
+    {
+     "date": 1656694800000,
+     "images": [
+      {
+       "url": "abc/0/1"
+      },
+      {
+       "url": "abc/0/2"
+      }
+     ]
+    },
+    {
+     "date": 1780333200000,
+     "images": [
+      {
+       "url": "abc/1/1"
+      },
+      {
+       "url": "abc/1/2"
+      }
+     ]
+    },
+    {
+     "date": 1796148000000,
+     "images": [
+      {
+       "url": "abc/2/1"
+      },
+      {
+       "url": "abc/2/2"
+      }
+     ]
+    }
+   ],
+   "flipper": false
+  },
+  "2002": {
+   "propertyId": "2002",
+   "address": {
+    "streetAddress": "202 Test St",
+    "cityName": "Testville",
+    "stateCode": "WI",
+    "zip": "53000",
+    "fips": "55025"
+   },
+   "apn": "0709-2002",
+   "subdivision": "Maple Grove",
+   "latitude": 43.004,
+   "longitude": -89.4,
+   "livingSquareFeet": 1500,
+   "squareFeet": 1600,
+   "bedrooms": 3,
+   "bathrooms": 2.5,
+   "fullBathrooms": 2,
+   "yearBuilt": 1978,
+   "lotAcres": 0.25,
+   "basementSquareFeet": 700,
+   "parkingSpaces": 2,
+   "garageType": "Attached Garage",
+   "constructionStyle": "Ranch",
+   "propertyTypeCode": "SFR",
+   "multiParcel": false,
+   "ownerName": "Test Person",
+   "ownerMailingAddress": {
+    "streetAddress": "1 Nowhere"
+   },
+   "lenderName": "Fake Bank",
+   "mlsListingStatus": "SOLD",
+   "mlsSaleDate": 1793901600000,
+   "mlsListingAmount": 290868,
+   "mlsListingId": "MLS202",
+   "transactions": [
+    {
+     "saleDate": 1551463200000,
+     "recordingDate": 1551636000000,
+     "amount": 180000,
+     "amountEstimated": false,
+     "documentNumber": "D-2002-OLD",
+     "documentType": "Warranty Deed",
+     "transactionType": "Resale",
+     "buyerName": "X",
+     "sellerName": "Y"
+    }
+   ],
+   "imageSets": [
+    {
+     "date": 1656694800000,
+     "images": [
+      {
+       "url": "abc/0/1"
+      },
+      {
+       "url": "abc/0/2"
+      }
+     ]
+    }
+   ]
+  },
+  "2003": {
+   "propertyId": "2003",
+   "address": {
+    "streetAddress": "203 Test St",
+    "cityName": "Testville",
+    "stateCode": "WI",
+    "zip": "53000",
+    "fips": "55025"
+   },
+   "apn": "0709-2003",
+   "subdivision": "Maple Grove",
+   "latitude": 43.005,
+   "longitude": -89.4,
+   "livingSquareFeet": 1500,
+   "squareFeet": 1600,
+   "bedrooms": 3,
+   "bathrooms": 2.5,
+   "fullBathrooms": 2,
+   "yearBuilt": 1978,
+   "lotAcres": 0.25,
+   "basementSquareFeet": 700,
+   "parkingSpaces": 2,
+   "garageType": "Attached Garage",
+   "constructionStyle": "Ranch",
+   "propertyTypeCode": "SFR",
+   "multiParcel": false,
+   "ownerName": "Test Person",
+   "ownerMailingAddress": {
+    "streetAddress": "1 Nowhere"
+   },
+   "lenderName": "Fake Bank",
+   "mlsListingStatus": "SOLD",
+   "mlsSaleDate": 1790874000000,
+   "mlsListingAmount": 250000,
+   "mlsListingId": "MLS203",
+   "transactions": [
+    {
+     "saleDate": 1791046800000,
+     "recordingDate": 1791565200000,
+     "amount": 270000,
+     "amountEstimated": true,
+     "documentNumber": "D-2003",
+     "documentType": "Warranty Deed",
+     "transactionType": "Resale",
+     "buyerName": "X",
+     "sellerName": "Y"
+    }
+   ],
+   "imageSets": [
+    {
+     "date": 1785603600000,
+     "images": [
+      {
+       "url": "abc/0/1"
+      },
+      {
+       "url": "abc/0/2"
+      }
+     ]
+    }
+   ]
+  },
+  "2004": {
+   "propertyId": "2004",
+   "address": {
+    "streetAddress": "204 Test St",
+    "cityName": "Testville",
+    "stateCode": "WI",
+    "zip": "53000",
+    "fips": "55025"
+   },
+   "apn": "0709-2004",
+   "subdivision": "Maple Grove",
+   "latitude": 43.006,
+   "longitude": -89.4,
+   "livingSquareFeet": 1500,
+   "squareFeet": 1600,
+   "bedrooms": 3,
+   "bathrooms": 2.5,
+   "fullBathrooms": 2,
+   "yearBuilt": 1978,
+   "lotAcres": 0.25,
+   "basementSquareFeet": 700,
+   "parkingSpaces": 2,
+   "garageType": "Attached Garage",
+   "constructionStyle": "Ranch",
+   "propertyTypeCode": "SFR",
+   "multiParcel": false,
+   "ownerName": "Test Person",
+   "ownerMailingAddress": {
+    "streetAddress": "1 Nowhere"
+   },
+   "lenderName": "Fake Bank",
+   "transactions": [
+    {
+     "saleDate": 1783443600000,
+     "recordingDate": 1783616400000,
+     "amount": 120000,
+     "amountEstimated": false,
+     "documentNumber": "D-2004",
+     "documentType": "Quit Claim Deed",
+     "transactionType": "Resale",
+     "buyerName": "X",
+     "sellerName": "Y"
+    }
+   ]
+  },
+  "2005": {
+   "propertyId": "2005",
+   "address": {
+    "streetAddress": "205 Test St",
+    "cityName": "Testville",
+    "stateCode": "WI",
+    "zip": "53000",
+    "fips": "55025"
+   },
+   "apn": "0709-2005",
+   "subdivision": "Maple Grove",
+   "latitude": 43.007,
+   "longitude": -89.4,
+   "livingSquareFeet": 1500,
+   "squareFeet": 1600,
+   "bedrooms": 3,
+   "bathrooms": 2.5,
+   "fullBathrooms": 2,
+   "yearBuilt": 1978,
+   "lotAcres": 0.25,
+   "basementSquareFeet": 700,
+   "parkingSpaces": 2,
+   "garageType": "Attached Garage",
+   "constructionStyle": "Ranch",
+   "propertyTypeCode": "SFR",
+   "multiParcel": false,
+   "ownerName": "Test Person",
+   "ownerMailingAddress": {
+    "streetAddress": "1 Nowhere"
+   },
+   "lenderName": "Fake Bank",
+   "mlsListingStatus": "SOLD",
+   "mlsSaleDate": 1787245200000,
+   "mlsListingAmount": 280000,
+   "mlsListingId": "MLS205",
+   "transactions": [
+    {
+     "saleDate": 1787418000000,
+     "recordingDate": 1787936400000,
+     "amount": 281000,
+     "amountEstimated": false,
+     "documentNumber": "D-2005",
+     "documentType": "Warranty Deed",
+     "transactionType": "Resale",
+     "buyerName": "X",
+     "sellerName": "Y"
+    }
+   ],
+   "imageSets": [
+    {
+     "date": 1704132000000,
+     "images": [
+      {
+       "url": "abc/0/1"
+      },
+      {
+       "url": "abc/0/2"
+      }
+     ]
+    }
+   ],
+   "flipper": true
+  }
+ },
+ "comparables": [
+  {
+   "body": {
+    "subjectPropertyId": "1000",
+    "distanceFromSubjectMax": 0.5,
+    "mlsListingStatus": "SOLD"
+   },
+   "rows": [
+    {
+     "id": 2001,
+     "propertyId": "2001",
+     "type": "M",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "mlsListingAmount": 301000,
+     "mlsListingDate": 1785603600000,
+     "lastSaleDate": null
+    },
+    {
+     "id": 2001,
+     "propertyId": "2001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 300000,
+     "lastSaleDate": 1789232400000
+    },
+    {
+     "id": 2002,
+     "propertyId": "2002",
+     "type": "M",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "mlsListingAmount": 290868,
+     "mlsListingDate": 1790874000000
+    },
+    {
+     "id": 2003,
+     "propertyId": "2003",
+     "type": "M",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "mlsListingAmount": 250000,
+     "mlsListingDate": 1788282000000
+    },
+    {
+     "id": 2004,
+     "propertyId": "2004",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 120000,
+     "lastSaleDate": 1783443600000
+    },
+    {
+     "id": 2005,
+     "propertyId": "2005",
+     "type": "M",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "mlsListingAmount": 280000,
+     "mlsListingDate": 1784998800000
+    }
+   ]
+  },
+  {
+   "body": {
+    "subjectPropertyId": "1000",
+    "distanceFromSubjectMax": 2
+   },
+   "rows": [
+    {
+     "id": 3001,
+     "propertyId": "3001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1400,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 200000,
+     "lastSaleDate": 1768068000000
+    },
+    {
+     "id": 3001,
+     "propertyId": "3001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1410,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 201000,
+     "lastSaleDate": 1770746400000
+    },
+    {
+     "id": 3001,
+     "propertyId": "3001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1420,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 202000,
+     "lastSaleDate": 1773162000000
+    },
+    {
+     "id": 3001,
+     "propertyId": "3001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1430,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 203000,
+     "lastSaleDate": 1775840400000
+    },
+    {
+     "id": 3001,
+     "propertyId": "3001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1440,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 204000,
+     "lastSaleDate": 1778432400000
+    },
+    {
+     "id": 2001,
+     "propertyId": "2001",
+     "type": "P",
+     "squareFeet": 1600,
+     "livingSquareFeet": 1500,
+     "bedrooms": 3,
+     "bathrooms": 2.5,
+     "latitude": 43.003,
+     "longitude": -89.4,
+     "subdivision": "Maple Grove",
+     "estimatedValue": 999999,
+     "ownerName": "Nope",
+     "lastSaleAmount": 300000,
+     "lastSaleDate": 1789232400000
+    }
+   ]
+  }
+ ]
+}

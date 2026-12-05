@@ -29,6 +29,43 @@ def _pct(x: Optional[float]) -> str:
     return "n/a" if x is None else f"{x * 100:.1f}%"
 
 
+def _rate_value(r: dict) -> str:
+    v = float(r["value"])
+    if r["unit"] == "usd":
+        return f"${v:,.0f}"
+    if r["unit"] == "usd_per_sf":
+        return f"${v:,.2f}/sf"
+    return f"{v:g}"
+
+
+def _effect_cells(r: dict) -> tuple[str, str]:
+    """(market percent effect, grouped-data check) for a derived rate; blank otherwise."""
+    e = r.get("effect")
+    if not e or e.get("pct") is None:
+        return "", ""
+    line = r["line"]
+    t = e.get("t_stat")
+    tt = f", t={t:.1f}" if t is not None else ""
+    if line == "gla":
+        eff = f"elasticity {e['elasticity']:.3f} ({e['pct']:.4f}%/sf){tt}"
+        chk = "" if e.get("check_pct") is None else f"elasticity {e['check_pct']:.3f}"
+    else:
+        digits = 4 if line == "bsmt_finish" else 2
+        unit = {"bath_full": "/bath", "bath_half": "/half bath", "garage_stall": "/stall",
+                "bsmt_finish": "/sf"}.get(line, "/step")
+        eff = f"{e['pct']:+.{digits}f}%{unit}{tt}"
+        chk = "" if e.get("check_pct") is None else f"{e['check_pct']:+.{digits}f}%{unit}"
+    if e.get("price_level"):
+        where = "GLA band" if e.get("price_level_basis") == "subject_gla_band" else "all sales"
+        eff += f" at {_usd(e['price_level'])} ({where})"
+    if chk and e.get("check_usd") is not None:
+        chk += f" ({_usd(e['check_usd'])})" if line not in ("gla", "bsmt_finish") else \
+            f" (${e['check_usd']:,.2f}/sf)"
+    if e.get("weak_support"):
+        chk = (chk + " weak support").strip()
+    return _safe(eff), _safe(chk)
+
+
 def _value_rows(out: dict) -> list[str]:
     lines = ["| Value | Point | Low | High | Grade |", "|---|---|---|---|---|"]
     for key, label in (("market_as_is", "Market as-is"), ("arv", "ARV")):
@@ -159,10 +196,13 @@ def build_memo(out: dict) -> str:
     rates = [r for r in out.get("rates_used") or []]
     if rates:
         L.append("## Rates used")
-        L.append("| Line | Value | Unit | Source | Level | n | Fallback | Used | Basis |")
-        L.append("|---|---|---|---|---|---|---|---|---|")
+        L.append("| Line | Market effect | Rate used | Unit | Second check | Source | Level | n "
+                 "| Fallback | Used | Basis |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         for r in rates:
-            L.append(f"| {_safe(r['line'])} | {r['value']:g} | {r['unit']} | {_safe(r['source'])} "
+            eff, chk = _effect_cells(r)
+            L.append(f"| {_safe(r['line'])} | {eff} | {_rate_value(r)} | {r['unit']} | {chk} "
+                     f"| {_safe(r['source'])} "
                      f"| {_safe(r['level'])} | {r['n'] if r.get('n') is not None else ''} | "
                      f"{'yes' if r.get('is_fallback') else 'no'} | "
                      f"{'yes' if r.get('used') else 'no'} | {_safe(r.get('basis'))} |")

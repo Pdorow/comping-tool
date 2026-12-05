@@ -181,3 +181,120 @@ def test_should_time_adjust_r7():
     assert should_time_adjust(0.1, 6) is False
     assert should_time_adjust(-0.2, 6) is True       # falling market counts too
     assert should_time_adjust(0.0, 12) is False
+
+
+# ------------------------------------------------------------ per-deal feature rates (KB 8.9)
+
+import random
+
+from _synth import EFF as SYN_EFF, MULT_TREND, MULT_TRUE, mult_area_sales
+from comping.compute import feature_rates, subject_price_level, time_adjusted_sales
+
+
+def _fr(n=1500, seed=21, noise=0.08, **kw):
+    sales = mult_area_sales(random.Random(seed), n, noise=noise, **kw)
+    return sales, feature_rates(sales, effective_date=SYN_EFF,
+                                time_rate_pct_per_month=MULT_TREND)
+
+
+def test_feature_rates_recover_multiplicative_truth():
+    sales, res = _fr()
+    L = res["lines"]
+    assert res["n"] == 1500 and not res["dropped"]
+    assert L["gla"]["elasticity"] == pytest.approx(MULT_TRUE["gla_elasticity"], abs=0.04)
+    assert L["bath_full"]["pct"] == pytest.approx(MULT_TRUE["bath_full"], abs=1.0)
+    assert L["bath_half"]["pct"] == pytest.approx(MULT_TRUE["bath_half"], abs=1.5)
+    assert L["garage_stall"]["pct"] == pytest.approx(MULT_TRUE["garage_stall"], abs=0.8)
+    assert L["bsmt_finish"]["pct"] == pytest.approx(MULT_TRUE["bsmt_finish"], abs=0.003)
+    assert L["condition"]["pct"] == pytest.approx(MULT_TRUE["condition"], abs=1.0)
+    for ln, v in L.items():
+        assert v["usable"], (ln, v["reason"])
+        assert v["n"] == 1500 and v["t_stat"] >= 2 and v["pct_se"] > 0
+        assert v["check"]["available"], ln
+    # dollars at the price level (default: the sample's median time-adjusted price)
+    ta = [p for p, _, _ in time_adjusted_sales(sales, effective_date=SYN_EFF,
+                                               time_rate_pct_per_month=MULT_TREND)]
+    level = float(np.median(ta))
+    assert res["price_level"] == pytest.approx(level)
+    assert L["bath_full"]["value_usd"] == pytest.approx(L["bath_full"]["pct"] / 100 * level)
+    assert L["gla"]["value_usd"] == pytest.approx(
+        L["gla"]["elasticity"] * level / res["level_gla"])
+    assert L["gla"]["value_usd"] < res["median_ppsf"]
+    # a given price level rescales every dollar figure, not the percents
+    res2 = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND,
+                         price_level=2 * level, level_gla=res["level_gla"])
+    assert res2["lines"]["garage_stall"]["pct"] == pytest.approx(L["garage_stall"]["pct"])
+    assert res2["lines"]["garage_stall"]["value_usd"] == pytest.approx(
+        2 * L["garage_stall"]["value_usd"])
+
+
+def test_feature_rates_wrong_sign_dropped_and_refit():
+    _, res = _fr(n=600, seed=5, effects={"bath_half": -8.0})
+    L = res["lines"]
+    assert res["dropped"] == ["bath_half"]
+    assert "bath_half" not in res["regressors"]
+    assert L["bath_half"]["usable"] is False and "wrong sign" in L["bath_half"]["reason"]
+    assert L["bath_full"]["usable"] and L["condition"]["usable"]
+    assert L["bath_full"]["pct"] == pytest.approx(MULT_TRUE["bath_full"], abs=2.0)
+
+
+def test_feature_rates_gla_guardrail_above_median_ppsf():
+    # elasticity > 1: the marginal $/sf exceeds the average $/sf -> not usable
+    _, res = _fr(n=400, seed=3, effects={"gla_elasticity": 1.4})
+    g = res["lines"]["gla"]
+    assert g["elasticity"] > 1.0
+    assert g["usable"] is False and "median" in g["reason"] and "$/sf" in g["reason"]
+
+
+def test_feature_rates_thin_sample_not_usable():
+    _, res = _fr(n=25, seed=8)
+    assert res["n"] == 25
+    for ln, v in res["lines"].items():
+        assert v["usable"] is False
+        assert "min_n=" in v["reason"] or "wrong sign" in v["reason"], (ln, v["reason"])
+
+
+def test_feature_rates_sparse_or_constant_regressor():
+    sales = mult_area_sales(random.Random(2), 300)
+    for i, s in enumerate(sales):
+        if i % 3:
+            s.pop("baths_half")
+        s["garage_stalls"] = 2
+    res = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
+    assert "known on 33%" in res["lines"]["bath_half"]["reason"]
+    assert "does not vary" in res["lines"]["garage_stall"]["reason"]
+    assert res["lines"]["bath_full"]["usable"] and res["n"] == 300
+
+
+def test_feature_rates_second_check_flags_weak_support():
+    # garage stalls go with better condition: the regression separates the two, the
+    # grouped comparison (size bands only) does not -> > 2x apart -> weak_support
+    rng = random.Random(4)
+    sales = mult_area_sales(rng, 800, noise=0.05, effects={"garage_stall": 2.0})
+    for s in sales:
+        ci = int(s["condition"][1])
+        new = max(0, min(3, 5 - ci + rng.choice([-1, 0, 0, 1])))
+        # reprice for the changed stall count under the same truth (2% per stall)
+        s["price"] *= 1.02 ** (new - s["garage_stalls"])
+        s["garage_stalls"] = new
+    res = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
+    g = res["lines"]["garage_stall"]
+    assert g["pct"] == pytest.approx(2.0, abs=1.0)
+    assert g["usable"] is True                     # still usable, but noted
+    assert g["check"]["available"]
+    assert g["check"]["pct"] > 2 * g["pct"]        # grouped data picks up condition too
+    assert g["weak_support"] is True and "factor" in g["check_note"]
+
+
+def test_subject_price_level_band_or_whole_sample():
+    sales = mult_area_sales(random.Random(9), 200)
+    pl = subject_price_level(sales, 1500, effective_date=SYN_EFF,
+                             time_rate_pct_per_month=MULT_TREND)
+    assert pl["basis"] == "subject_gla_band" and pl["n"] >= 10
+    band = [p for p, g, _ in time_adjusted_sales(sales, effective_date=SYN_EFF,
+                                                 time_rate_pct_per_month=MULT_TREND)
+            if abs(g - 1500) <= 375]
+    assert pl["price_level"] == pytest.approx(float(np.median(band)))
+    far = subject_price_level(sales, 6000, effective_date=SYN_EFF)
+    assert far["basis"] == "whole_sample" and far["n"] == 200
+    assert subject_price_level([], 1500)["price_level"] is None

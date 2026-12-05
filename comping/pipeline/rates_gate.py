@@ -6,12 +6,27 @@ Sources, in order of preference for each line:
   says the move is material; else Rate time = 0 with the analysis recorded in
   its basis ("trend analysed, no adjustment"). No area sales at all: time stays
   missing and the run stops with a reason.
-- gla: compute.gla_rate(area_sales) when usable (source derived, level local, n);
-  else the starter sheet row.
-- every other line: the starter sheet (rates/starter_rates.yaml, or the file in
-  env COMPING_RATES_FILE, or a ``rates`` list inside the deal). Starter rows load
-  as source starter_sheet, level local, is_fallback True. A row with value null is
-  absent. A line with no rate anywhere stays missing (build_row reports it).
+- property lines (gla, bath_full, bath_half, bsmt_finish, garage_stall and the
+  condition steps), KB 8.9 steps 3, 5, 6, 9:
+  1. derived for this run from the subject's own area sales with
+     compute.feature_rates (one log-price model, percent effects converted to
+     dollars at the subject's price level), when the line is usable
+     (source derived, level local, is_fallback False);
+  2. else the starter sheet row, if it has a value (is_fallback True: caps the
+     grade, R20). A row may be in dollars (usd / usd_per_sf) or a percent of the
+     subject price level (unit pct_of_value), converted here to dollars;
+  3. else missing (build_row reports it and the run stops naming the line).
+  Condition steps: one derived per-step percent applies to every step equally,
+  except steps the starter sheet gives explicitly (those rows are used as given).
+- concessions: starter sheet only (a market reaction ratio).
+
+The price level is the median time-adjusted price of area sales within +/-25%
+of the subject's GLA if there are at least 10 of them, else the whole-sample
+median (compute.subject_price_level). Which one was used is recorded in
+info["price_level"] and in each converted rate's basis.
+
+Starter sheet: rates/starter_rates.yaml, or the file in env COMPING_RATES_FILE,
+or a ``rates`` list inside the deal. A row with value null is absent.
 
 No rate value is ever invented here.
 """
@@ -24,7 +39,8 @@ from typing import Optional
 
 import yaml
 
-from comping.compute import gla_rate, should_time_adjust, time_trend
+from comping.compute import (feature_rates, should_time_adjust, subject_price_level,
+                             time_trend)
 from comping.compute._util import CONDITION_STEP_UNITS, EXPECTED_UNITS
 from comping.models import Rate, RateTable
 
@@ -40,16 +56,33 @@ STARTER_LINES = ["concessions", "gla", "bath_full", "bath_half", "bsmt_finish",
 # Lines whose absence never stops a run: build_row uses a market reaction of 1.0
 # for concessions when no rate exists (KB 3.3).
 OPTIONAL_LINES = {"concessions"}
+# Property lines derived per deal by compute.feature_rates (condition maps to the steps).
+DERIVED_LINES = ["gla", "bath_full", "bath_half", "bsmt_finish", "garage_stall"]
+PCT_OF_VALUE = "pct_of_value"
 
 MIN_T_STAT = 2.0
 
 
 def allowed_units(line: str) -> tuple[str, ...]:
+    """Units the grid accepts for a line (what a Rate must carry)."""
     if line in EXPECTED_UNITS:
         return EXPECTED_UNITS[line]
     if line.startswith("cond:"):
         return CONDITION_STEP_UNITS
     return ("usd",)
+
+
+def sheet_units(line: str) -> tuple[str, ...]:
+    """Units a starter row may use: the grid's units, plus pct_of_value for every
+    property line (percent of the subject price level, per unit of the line)."""
+    if line == "concessions":
+        return allowed_units(line)
+    return allowed_units(line) + (PCT_OF_VALUE,)
+
+
+def dollar_unit(line: str) -> str:
+    """The dollar unit the grid expects for a line."""
+    return allowed_units(line)[0]
 
 
 def starter_rates_path() -> Path:
@@ -90,7 +123,8 @@ def sheet_for_deal(deal: dict) -> dict:
 
 def rates_from_rows(rows: list[dict]) -> tuple[list[Rate], list[str]]:
     """Convert starter rows to Rates. value null -> absent. Bad rows are dropped
-    with a problem message (the line then stays missing)."""
+    with a problem message (the line then stays missing). A pct_of_value row is
+    returned as is; build_rate_table converts it to dollars at the price level."""
     out: list[Rate] = []
     problems: list[str] = []
     seen: set[str] = set()
@@ -113,8 +147,8 @@ def rates_from_rows(rows: list[dict]) -> tuple[list[Rate], list[str]]:
             problems.append(f"starter row '{line}': value {row['value']!r} is not a number")
             continue
         unit = row.get("unit") or allowed_units(line)[0]
-        if unit not in allowed_units(line):
-            problems.append(f"starter row '{line}': unit '{unit}' not in {allowed_units(line)}")
+        if unit not in sheet_units(line):
+            problems.append(f"starter row '{line}': unit '{unit}' not in {sheet_units(line)}")
             continue
         if line in seen:
             problems.append(f"starter row '{line}': duplicate, first row kept")
@@ -183,18 +217,97 @@ def decide_time(deal: dict, area_sales: list[dict], effective_date: date,
                  is_fallback=False), None, info)
 
 
+def _fmt_usd(x: float) -> str:
+    return f"${x:,.2f}" if abs(x) < 100 else f"${x:,.0f}"
+
+
+def _pl_text(pl: dict) -> str:
+    where = ("subject GLA band" if pl.get("basis") == "subject_gla_band" else "whole sample")
+    return f"price level {_fmt_usd(pl['price_level'])} ({where} median, n={pl['n']})"
+
+
+def _convert_pct_row(r: Rate, pl: dict, problems: list[str]) -> Optional[Rate]:
+    """A starter row in pct_of_value -> a dollar Rate at the price level."""
+    if r.unit != PCT_OF_VALUE:
+        return r
+    if not pl or not pl.get("price_level"):
+        problems.append(f"starter row '{r.line}' is a percent of value but there is no price "
+                        "level (no area sales): line left missing")
+        return None
+    usd = float(r.value) / 100.0 * float(pl["price_level"])
+    unit = dollar_unit(r.line)
+    per = "/sf" if unit == "usd_per_sf" else ""
+    basis = (f"starter sheet {r.value:g}% of value{per} x {_pl_text(pl)} = {_fmt_usd(usd)}{per}"
+             + (f"; {r.basis}" if r.basis else ""))
+    return Rate(line=r.line, value=usd, unit=unit, source=r.source, level=r.level, n=r.n,
+                method=(r.method or "starter sheet") + " (pct_of_value converted)",
+                basis=basis, is_fallback=r.is_fallback)
+
+
+def _derived_basis(line: str, L: dict, fr: dict, pl_txt: str) -> str:
+    t = L.get("t_stat")
+    se = L.get("pct_se")
+    if line == "gla":
+        eff = (f"elasticity {L['elasticity']:.3f} (se {L['coef_se']:.3f}), t={t:.2f}, n={L['n']}; "
+               f"x {pl_txt} / median GLA {fr['level_gla']:,.0f} sf = "
+               f"{_fmt_usd(L['value_usd'])}/sf marginal (sample median $/sf "
+               f"{fr['median_ppsf']:.2f})")
+    else:
+        what = {"bath_full": "per full bath", "bath_half": "per half bath",
+                "garage_stall": "per stall", "bsmt_finish": "per finished sf",
+                "condition": "per condition step"}[line]
+        pct = f"{L['pct']:+.4f}%" if line == "bsmt_finish" else f"{L['pct']:+.2f}%"
+        sep = f" (se {se:.4f})" if (se is not None and line == "bsmt_finish") else (
+            f" (se {se:.2f})" if se is not None else "")
+        eff = (f"{pct} {what}{sep}, t={t:.2f}, n={L['n']}; x {pl_txt} = "
+               f"{_fmt_usd(L['value_usd'])}{'/sf' if line == 'bsmt_finish' else ''}")
+    txt = f"log-price model on area sales: {eff}"
+    chk = L.get("check") or {}
+    if chk.get("available"):
+        cv = chk["pct"]
+        ctxt = (f"elasticity {cv:.3f}" if line == "gla" else
+                (f"{cv:+.4f}%" if line == "bsmt_finish" else f"{cv:+.2f}%"))
+        txt += f"; grouped-data check {ctxt} ({_fmt_usd(chk['value_usd'])})"
+    if L.get("check_note"):
+        txt += f": {L['check_note']}"
+    if L.get("weak_support"):
+        txt += " [weak support]"
+    if line == "condition" and L.get("observed_range"):
+        lo, hi = L["observed_range"]
+        txt += f"; conditions observed {lo}..{hi}, same percent applied to every step"
+    return txt
+
+
+def _line_view(line: str, L: dict) -> dict:
+    """The summary of one feature line kept in info["lines"] (for the memo)."""
+    chk = L.get("check") or {}
+    return {"pct": L.get("pct"), "pct_unit": L.get("pct_unit"), "pct_se": L.get("pct_se"),
+            "elasticity": L.get("elasticity"), "t_stat": L.get("t_stat"), "n": L.get("n"),
+            "value_usd": L.get("value_usd"), "usable": L.get("usable"),
+            "reason": L.get("reason"), "weak_support": L.get("weak_support"),
+            "check_pct": chk.get("pct"), "check_usd": chk.get("value_usd"),
+            "check_method": chk.get("method"), "check_note": L.get("check_note")}
+
+
 def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
                      area_sales: Optional[list[dict]] = None,
                      trend: Optional[dict] = None,
-                     sheet: Optional[dict] = None) -> tuple[RateTable, dict]:
+                     sheet: Optional[dict] = None,
+                     subject_gla: Optional[float] = None,
+                     min_n: int = 30) -> tuple[RateTable, dict]:
     """Assemble the run's RateTable. Returns (table, info) where info carries the
-    time decision, the GLA derivation, the time_series (if any), the starter-sheet
-    source and any problems."""
+    time decision, the price level, the feature-rate model, a per-line summary of
+    the source decision (info["lines"]), the time_series (if any), the
+    starter-sheet source and any problems.
+
+    ``subject_gla`` is the subject's GLA for the premise being valued (sets the
+    price level); None reads it from deal["subject"] for deal["premise"].
+    """
     area_sales = list(area_sales if area_sales is not None else deal.get("area_sales") or [])
     sheet = sheet if sheet is not None else sheet_for_deal(deal)
     starter, problems = rates_from_rows(sheet["rows"])
     problems = list(sheet.get("problems", [])) + problems
-    info: dict = {"starter_source": sheet.get("source"), "problems": problems}
+    info: dict = {"starter_source": sheet.get("source"), "problems": problems, "lines": {}}
 
     rates: list[Rate] = []
     time_rate, series, tinfo = decide_time(deal, area_sales, effective_date, max_months,
@@ -204,41 +317,86 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
     if time_rate is not None:
         rates.append(time_rate)
 
-    gla_info: dict = {"method": "starter sheet"}
-    derived_gla: Optional[Rate] = None
-    if area_sales:
-        tr = float(time_rate.value) if time_rate is not None else 0.0
-        g = gla_rate(area_sales, time_rate_pct_per_month=tr, effective_date=effective_date)
-        gla_info = {"regression": g}
-        if g.get("usable"):
-            se = g.get("std_err")
-            basis = (f"regression on {g['n']} area sales: {g['rate_usd_per_sf']:.2f} $/sf"
-                     + (f", se {se:.2f}" if se is not None else "")
-                     + f", median $/sf {g['median_ppsf']:.2f}, controls "
-                     + (", ".join(g["controls"]) or "none"))
-            if g.get("note"):
-                basis += f"; {g['note']}"
-            derived_gla = Rate(line="gla", value=float(g["rate_usd_per_sf"]),
-                               unit="usd_per_sf", source="derived", level="local",
-                               n=g["n"], method=g.get("method"), basis=basis,
-                               is_fallback=False)
-            gla_info["method"] = "derived"
-        else:
-            gla_info["method"] = "starter sheet (regression not usable: "\
-                                 f"{g.get('note') or 'no detail'})"
-    if derived_gla is not None:
-        rates.append(derived_gla)
+    if subject_gla is None:
+        sub = deal.get("subject") if isinstance(deal.get("subject"), dict) else {}
+        chars = (sub.get("post_rehab") if deal.get("premise") == "arv"
+                 and sub.get("post_rehab") else sub.get("characteristics")) or {}
+        subject_gla = chars.get("gla_sf") if isinstance(chars, dict) else None
 
+    # price level and the one log-price model (KB 8.9 steps 3, 5)
+    tr = float(time_rate.value) if time_rate is not None else 0.0
+    pl: dict = {}
+    fr: Optional[dict] = None
+    if area_sales:
+        pl = subject_price_level(area_sales, subject_gla, effective_date=effective_date,
+                                 time_rate_pct_per_month=tr)
+        fr = feature_rates(area_sales, effective_date=effective_date,
+                           time_rate_pct_per_month=tr, price_level=pl.get("price_level"),
+                           level_gla=pl.get("median_gla"), min_n=min_n)
+    info["price_level"] = pl or {"price_level": None, "basis": None,
+                                 "note": "no area sales: no price level"}
+    info["features"] = fr
+    pl_txt = _pl_text(pl) if pl.get("price_level") else ""
+    flines = (fr or {}).get("lines") or {}
+
+    by_line: dict[str, Rate] = {}
     for r in starter:
-        if r.line == "gla" and derived_gla is not None:
-            continue
-        rates.append(r)
-        if r.line == "gla":
-            med = (gla_info.get("regression") or {}).get("median_ppsf")
-            if med and r.value >= med:
-                problems.append(f"starter gla rate {r.value:g} $/sf is not below the area "
-                                f"median $/sf {med:.2f} (KB 10.5 #4, 14.9)")
-    info["gla"] = gla_info
+        conv = _convert_pct_row(r, pl, problems)
+        if conv is not None:
+            by_line[r.line] = conv
+
+    def derived(line: str, L: dict, value: float, rate_line: str) -> Rate:
+        return Rate(line=rate_line, value=float(value), unit=dollar_unit(rate_line),
+                    source="derived", level="local", n=L["n"], method=fr["method"],
+                    basis=_derived_basis(line, L, fr, pl_txt), is_fallback=False)
+
+    def why_not(L: Optional[dict]) -> str:
+        if fr is None:
+            return "no area sales"
+        return (L or {}).get("reason") or "not derived"
+
+    for line in DERIVED_LINES:
+        L = flines.get(line)
+        view = _line_view(line, L) if L else {}
+        if L and L.get("usable"):
+            rates.append(derived(line, L, L["value_usd"], line))
+            view["source"] = "derived"
+        elif line in by_line:
+            rates.append(by_line[line])
+            view["source"] = "starter_sheet"
+            view["why_not_derived"] = why_not(L)
+        else:
+            view["source"] = "missing"
+            view["why_not_derived"] = why_not(L)
+        info["lines"][line] = view
+
+    Lc = flines.get("condition")
+    cview = _line_view("condition", Lc) if Lc else {}
+    cview["steps"] = {}
+    for step in CONDITION_STEPS:
+        if step in by_line:
+            rates.append(by_line[step])
+            cview["steps"][step] = "starter_sheet"
+        elif Lc and Lc.get("usable"):
+            rates.append(derived("condition", Lc, Lc["value_usd"], step))
+            cview["steps"][step] = "derived"
+        else:
+            cview["steps"][step] = "missing"
+    if not (Lc and Lc.get("usable")):
+        cview["why_not_derived"] = why_not(Lc)
+    info["lines"]["condition"] = cview
+
+    if "concessions" in by_line:
+        rates.append(by_line["concessions"])
+
+    # starter GLA sanity check against the area's median $/sf (KB 10.5 #4, 14.9)
+    g = next((r for r in rates if r.line == "gla"), None)
+    med = (fr or {}).get("median_ppsf")
+    if g is not None and g.source != "derived" and med and g.value >= med:
+        problems.append(f"starter gla rate {g.value:g} $/sf is not below the area "
+                        f"median $/sf {med:.2f} (KB 10.5 #4, 14.9)")
+    info["gla"] = {"method": info["lines"]["gla"]["source"],
+                   "model": flines.get("gla")}
 
     settings = sheet.get("settings") or {}
     kw = {}

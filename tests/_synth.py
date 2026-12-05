@@ -207,3 +207,96 @@ def holdout_deal(seed):
         "actual_price": actual, "actual_contract_date": BT_EFF.isoformat(),
         "true_value": true_value(sc, cond),
     }
+
+
+# ------------------------------------------------------------------ multiplicative market
+# A known MULTIPLICATIVE pricing function for per-deal rate derivation tests
+# (KB 8.9): every feature is a percent effect, GLA an elasticity. Synthetic only.
+import math as _math
+
+MULT_TRUE = {"gla_elasticity": 0.70, "bath_full": 5.0, "bath_half": 2.5, "garage_stall": 4.0,
+             "bsmt_finish": 0.012,   # percent per finished sf (800 sf ~ +10%)
+             "condition": 10.0}      # percent per condition step (one step better)
+MULT_BASE_PPSF = 150.0               # $/sf of a 1500 sf, 1-bath, C3 house with nothing else
+MULT_TREND = 0.4                     # % per month, linear
+
+
+def mult_value(c: dict, cond: str) -> float:
+    """Value at the effective date under the multiplicative truth."""
+    ci = int(cond[1])
+    lnv = (_math.log(MULT_BASE_PPSF * 1500.0)
+           + MULT_TRUE["gla_elasticity"] * _math.log(c["gla_sf"] / 1500.0)
+           + (c["baths_full"] - 1) * _math.log(1 + MULT_TRUE["bath_full"] / 100)
+           + c.get("baths_half", 0) * _math.log(1 + MULT_TRUE["bath_half"] / 100)
+           + c["garage_stalls"] * _math.log(1 + MULT_TRUE["garage_stall"] / 100)
+           + c["bsmt_finished_sf"] * _math.log(1 + MULT_TRUE["bsmt_finish"] / 100)
+           - (ci - 3) * _math.log(1 + MULT_TRUE["condition"] / 100))
+    return _math.exp(lnv)
+
+
+def mult_area_sales(rng, n=300, *, eff=EFF, noise=0.08, effects=None, trend=MULT_TREND,
+                    conds=("C2", "C3", "C3", "C4", "C4", "C5")):
+    """Area sales priced by the multiplicative truth with lognormal noise.
+
+    ``effects`` overrides MULT_TRUE entries (e.g. a negative half-bath effect to
+    exercise the wrong-sign guardrail)."""
+    truth = dict(MULT_TRUE, **(effects or {}))
+    out = []
+    for _ in range(n):
+        d = eff - timedelta(days=rng.randint(1, 540))
+        c = ch(rng.uniform(1000, 2400), rng.choice([1, 1, 2, 2, 3]), rng.choice([0, 0, 1]),
+               rng.choice([0, 0, 300, 600, 900]), rng.choice([0, 1, 2, 2, 3]))
+        cond = rng.choice(conds)
+        ci = int(cond[1])
+        lnv = (_math.log(MULT_BASE_PPSF * 1500.0)
+               + truth["gla_elasticity"] * _math.log(c["gla_sf"] / 1500.0)
+               + (c["baths_full"] - 1) * _math.log(1 + truth["bath_full"] / 100)
+               + c["baths_half"] * _math.log(1 + truth["bath_half"] / 100)
+               + c["garage_stalls"] * _math.log(1 + truth["garage_stall"] / 100)
+               + c["bsmt_finished_sf"] * _math.log(1 + truth["bsmt_finish"] / 100)
+               - (ci - 3) * _math.log(1 + truth["condition"] / 100)
+               + rng.gauss(0.0, noise))
+        months = (eff - d).days / DPM
+        p = _math.exp(lnv) / (1.0 + trend / 100.0 * months)
+        out.append({"date": d.isoformat(), "price": round(p, -2), "gla_sf": c["gla_sf"],
+                    "baths_full": c["baths_full"], "baths_half": c["baths_half"],
+                    "bsmt_finished_sf": c["bsmt_finished_sf"],
+                    "garage_stalls": c["garage_stalls"], "condition": cond})
+    return out
+
+
+# Starter rows matching the multiplicative truth, as percent of value (pct_of_value).
+MULT_PCT_ROWS = [
+    {"line": "gla", "value": MULT_TRUE["gla_elasticity"] / 1500.0 * 100.0,
+     "unit": "pct_of_value", "basis": "test fixture"},
+    {"line": "bath_full", "value": MULT_TRUE["bath_full"], "unit": "pct_of_value",
+     "basis": "test fixture"},
+    {"line": "bath_half", "value": MULT_TRUE["bath_half"], "unit": "pct_of_value",
+     "basis": "test fixture"},
+    {"line": "bsmt_finish", "value": MULT_TRUE["bsmt_finish"], "unit": "pct_of_value",
+     "basis": "test fixture"},
+    {"line": "garage_stall", "value": MULT_TRUE["garage_stall"], "unit": "pct_of_value",
+     "basis": "test fixture"},
+] + [{"line": f"cond:C{i}->C{i - 1}", "value": MULT_TRUE["condition"],
+      "unit": "pct_of_value", "basis": "test fixture"} for i in range(6, 1, -1)]
+
+MULT_TRUE_ARV = mult_value(SUBJECT_POST, "C3")
+MULT_TRUE_ASIS = mult_value(SUBJECT_ASIS, "C5")
+
+
+def mult_deal(seed=0, *, n_area=400, noise=0.08, rated=True, rates=None):
+    """arv_deal re-priced under the multiplicative truth: candidates and area
+    sales both follow mult_value with the MULT_TREND market trend. No starter
+    rows unless ``rates`` is given."""
+    d = arv_deal(seed, rated=rated)
+    rng = random.Random(500 + seed)
+    for c in d["candidates"]:
+        cond = Path(c["photo_paths"][0]).stem.split("_")[1]
+        contract = date.fromisoformat(c["contract_date"])
+        months = (EFF - contract).days / DPM
+        v = mult_value(c["characteristics"], cond) / (1.0 + MULT_TREND / 100.0 * months)
+        c["sale_price"] = round(v * (1.0 + rng.gauss(0.0, 0.02)) + (c["concessions_usd"] or 0), -2)
+    d["area_sales"] = mult_area_sales(rng, n_area, noise=noise)
+    d["rates"] = copy.deepcopy(rates) if rates is not None else []
+    d["actives"] = []
+    return d

@@ -1,0 +1,36 @@
+# Twin-home (zero lot line) pull for 437 Patricia St, Elkhorn. PREPARED, NOT RUN.
+# Start it only after Paul has been asked to sign in to PropStream:
+#   comping capture twins --anchors pulls/twins-elkhorn.yaml --out deals/437-patricia-st
+#   comping capture rebuild --out deals/437-patricia-st --premise arv \
+#       --purpose arv_for_lender --extra deals/437-patricia-st/extra.yaml
+# Each anchor is searched (its own listing text and photos are captured) and its
+# comparables are pulled for `months` within `miles` (the app returns nothing
+# beyond about a mile from the searched property). In each search the photo
+# viewer is opened for rows that look like twin homes (split-parcel small lots,
+# condo-platted twins) priced inside `price`, up to max_viewers per search.
+# Sales outside Elkhorn are used only to measure the twin-vs-detached
+# difference (with a town indicator each); comps stay in Elkhorn.
+months: 24
+miles: 1.0
+price: [200000, 400000]
+max_viewers: 25
+anchors:
+  # Elkhorn twin homes: their own detail (listing, photos) is what makes them
+  # usable as comps with a condition rating
+  - address: "425 Patricia St, Elkhorn, WI 53121"
+    why: "twin home sold 7/2025, Rendon twin homes"
+  - address: "410 E 3rd Ave, Elkhorn, WI 53121"
+    why: "twin home sold 6/2025, Nichols twin homes"
+  - address: "613 N Sandy Ln, Elkhorn, WI 53121"
+    why: "twin home, north side of Elkhorn"
+  # Other towns: a public building near the centre of each (VERIFY the address
+  # in PropStream's search box before the run; replace with a known twin home
+  # in that town if one is known)
+  - address: "123 S 2nd St, Delavan, WI 53115"
+    why: "Delavan city hall (centre of town)"
+  - address: "626 Geneva St, Lake Geneva, WI 53147"
+    why: "Lake Geneva city hall (centre of town)"
+  - address: "312 W Whitewater St, Whitewater, WI 53190"
+    why: "Whitewater municipal building (centre of town)"
+  - address: "250 Theatre Rd, Williams Bay, WI 53191"
+    why: "Williams Bay village hall"

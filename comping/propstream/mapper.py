@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from comping.attachment import classify as classify_attachment
+from comping.attachment import classify as classify_attachment, is_condo_twin
 from comping.models import Characteristics, Comp, Subject
 
 CENTRAL = ZoneInfo("America/Chicago")
@@ -252,6 +252,9 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
     return merged, src
 
 
+SUMMARY_ONLY_ISSUE = "recorded price from summary field only; transaction/deed not confirmed"
+
+
 def assessor_sale_check(rec: Optional[dict], closing: Optional[date],
                         price: Optional[float] = None) -> Optional[dict]:
     """The assessor's record of this sale (date within 45 days, price-matched), or None."""
@@ -369,7 +372,7 @@ def resolve_sale(row: Optional[dict], detail: Optional[dict]) -> Optional[dict]:
     if target and amt and amt > 0:
         notes.append("recorded price from summary fields; transaction detail not seen")
         return {"date": target, "price": amt, "txn": None,
-                "unresolved": "recorded price from summary field only; transaction/deed not confirmed",
+                "unresolved": SUMMARY_ONLY_ISSUE,
                 "mls_date": None, "notes": notes}
     return None
 
@@ -498,6 +501,12 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
             if a_sale.get("validity") == "invalid" and sale_type == "arms_length":
                 sale_type = "other"
                 log.append("not arm's length: the assessor marks this sale Invalid")
+            elif (a_sale.get("validity") == "valid" and sale["unresolved"] == SUMMARY_ONLY_ISSUE
+                  and a_sale.get("price") and sale["price"]
+                  and abs(a_sale["price"] - sale["price"]) <= 0.01 * sale["price"]):
+                sale["unresolved"] = None
+                log.append(f"summary-field price confirmed by the assessor's valid sale "
+                           f"(doc {a_sale.get('document')}, {a_sale['price']:,.0f})")
             elif a_sale.get("validity") == "valid" and sale_type != "arms_length":
                 log.append(f"note: assessor marks this sale Valid; kept as {sale_type} "
                            "from the deed type")
@@ -508,6 +517,7 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
     att, att_src, att_ev = classify_attachment(row, detail, assessor,
                                                year_built=ch.year_built, lot_acres=ch.lot_acres)
     ch.attachment = att
+    ch.condo_twin = True if is_condo_twin(att_src) else None
     log.append(f"attachment: {att} ({att_src}{': ' + att_ev if att_ev else ''})")
     lat = _num(_first(detail.get("latitude"), row.get("latitude")))
     lon = _num(_first(detail.get("longitude"), row.get("longitude")))
@@ -692,6 +702,8 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
                                                    for x in c.verification_log
                                                    if x.startswith("attachment: ")), None),
                         "address": c.address or None,
+                        "town": ((r.get("address") or {}).get("cityName")
+                                 if isinstance(r.get("address"), dict) else None),
                         "facts_from": ("assessor" if (assessor.get(pid) or {}).get("found")
                                        else "propstream")})
     return out, rej
@@ -734,7 +746,7 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
             if rejected is not None:
                 rejected.append({"comp_id": f"ps{pid}", "reason": "no honest price or sale date"})
             continue
-        if is_single_family(row, det) is False:
+        if is_single_family(row, det) is False and not c.characteristics.condo_twin:
             if rejected is not None:
                 rejected.append({"comp_id": c.comp_id, "reason":
                                  f"not single-family ({_first(det.get('landUse'), (row or {}).get('landUse'))})"})
@@ -754,6 +766,40 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
             continue
         comps.append(c)
     return comps
+
+
+def _row_candidates(capture: dict, subject_property_id: str, subject: Subject,
+                    attachment: Optional[str], assessor: Optional[dict] = None) -> list[Comp]:
+    """Candidates built from sold rows whose detail was not captured (the photo
+    viewer was not opened), only when the subject's attachment type is rare
+    (zero lot line): every same-type sale, and every condo-platted twin home
+    (support only). Facts come from the row and the assessor; there is no
+    listing text and no photos, so condition is the assessor prior at best."""
+    if attachment != "zero_lot_line":
+        return []
+    details = _details(capture)
+    assessor = assessor or {}
+    best: dict[str, dict] = {}
+    for r in dedupe_rows(_all_rows(capture)):
+        pid = _pid(r, None)
+        if pid is None or pid == str(subject_property_id) or pid in details:
+            continue
+        if pid not in best or (_row_date(r) or date.min) > (_row_date(best[pid]) or date.min):
+            best[pid] = r
+    out = []
+    for pid, r in best.items():
+        arec = assessor.get(pid) or {}
+        if arec.get("found") and (arec.get("units") or 0) > 1:
+            continue
+        c = comp_from(r, None, subject, assessor=assessor.get(pid))
+        if c is None:
+            continue
+        ch = c.characteristics
+        if ch.attachment == attachment or ch.condo_twin:
+            c.verification_log.append("candidate built from the sold row: photo viewer not "
+                                      "opened, no listing text or photos captured")
+            out.append(c)
+    return out
 
 
 def _listing_multi_unit(detail: Optional[dict], closing: Optional[date]) -> Optional[str]:
@@ -799,6 +845,11 @@ def sale_matches(capture: dict, subject_property_id: Optional[str] = None) -> li
         out.append({"comp_id": c.comp_id, "property_id": c.source_ids["propstream_id"],
                     "sale_date": c.closing_date})
     return out
+
+
+def _same_town(a: Optional[str], b: Optional[str]) -> bool:
+    """Unknown towns count as the subject's (rows without a city name)."""
+    return not a or not b or a.strip().lower() == b.strip().lower()
 
 
 def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str,
@@ -862,6 +913,8 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
             subj[k] = extra.pop(k)
     eff = to_date(effective_date)
     cand_rej: list = []
+    town = ((details[sid].get("address") or {}).get("cityName")
+            if isinstance(details[sid].get("address"), dict) else None)
     area, area_rej = area_sales_split(
         [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details,
         assessor)
@@ -871,12 +924,27 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         "candidates": [c.to_dict() for c in _candidates(capture, sid, subject, cand_rej,
                                                          assessor)],
         "candidates_rejected": cand_rej,
-        "area_sales": area,
+        "area_sales": [a for a in area if _same_town(a.get("town"), town)],
         "area_sales_rejected": area_rej,
         "actives": [],
         "interior_seen": False,
     }
     deal["subject_fact_sources"] = fact_sources
+    other = [a for a in area if not _same_town(a.get("town"), town)]
+    if other:       # a wider pull (other towns): used only for the attachment study
+        deal["attachment_sales"] = other
+        deal["area_sales"] = [dict(a, town=a.get("town") or town) for a in deal["area_sales"]]
+    extra_c = _row_candidates(capture, sid, subject,
+                              (subj.get("characteristics") or {}).get("attachment"), assessor)
+    have = {c["comp_id"] for c in deal["candidates"]}
+    deal["candidates"] += [c.to_dict() for c in extra_c if c.comp_id not in have]
+    for c in deal["candidates"]:            # another town: no location adjustment exists
+        parts = [x.strip() for x in str(c.get("address") or "").split(",")]
+        if len(parts) >= 3 and not _same_town(parts[1], town):
+            c["crosses_boundary"] = True
+            c.setdefault("verification_log", []).append(
+                f"different town ({parts[1]}; subject in {town}): no supported location "
+                "adjustment")
     deal["condition_fallbacks"] = condition_fallbacks(capture, deal["candidates"], assessor)
     if diffs:
         deal["subject_record_differences"] = diffs

@@ -35,6 +35,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse, parse_qs
 
+import yaml
+
 from comping.propstream import mapper, photos
 
 APP_URL = "https://app.propstream.com"
@@ -740,6 +742,107 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
     capd["runner_log"] = run.rec.log
     (out / "capture.json").write_text(json.dumps(capd, indent=1, default=str), encoding="utf-8")
     return summary
+
+
+# --------------------------------------------------- twin-home (attachment) pull
+
+TWIN_MONTHS = 24
+TWIN_MILES = 1.0                   # the app returns nothing beyond about a mile
+TWIN_SQFT = (500, 4000)            # wide band: overrides the app's default band
+TWIN_PRICE = (200000, 400000)
+TWIN_MAX_VIEWERS = 25              # photo viewers opened per anchor, at most
+
+
+def load_anchors(path: Path) -> dict:
+    """The twin pull plan (YAML): {anchors: [{address, why}], months, miles,
+    price: [lo, hi], max_viewers}. Every anchor address is searched (its own
+    detail, listing text and photos are captured) and its comparables are
+    pulled for `months` within `miles`."""
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    anchors = [a if isinstance(a, dict) else {"address": str(a)}
+               for a in data.get("anchors") or []]
+    anchors = [a for a in anchors if a.get("address")]
+    if not anchors:
+        raise ValueError(f"{path}: no anchors (list of addresses) given")
+    price = data.get("price") or list(TWIN_PRICE)
+    return {"anchors": anchors, "months": int(data.get("months") or TWIN_MONTHS),
+            "miles": float(data.get("miles") or TWIN_MILES),
+            "price": (float(price[0]), float(price[1])),
+            "max_viewers": int(data.get("max_viewers") or TWIN_MAX_VIEWERS)}
+
+
+def twin_targets(rows: list[dict], price: tuple, max_n: int,
+                 skip: Optional[set] = None) -> list[dict]:
+    """Sold rows that look like twin homes from the row alone (zero lot line by
+    the parcel pattern, or a condo-platted twin home), in the price band, newest
+    first: the rows whose photo viewer to open."""
+    from comping.attachment import classify, is_condo_twin
+    skip = skip or set()
+    out = []
+    for r in sold_sales(rows):
+        pid = mapper._pid(r, None)
+        amt = _row_num(r, "lastSaleAmount")
+        if pid in skip or amt is None or not (price[0] <= amt <= price[1]):
+            continue
+        t, src, _ = classify(r, None, None, year_built=_row_num(r, "yearBuilt"))
+        if t == "zero_lot_line" or is_condo_twin(src):
+            out.append(r)
+    out.sort(key=lambda r: mapper._row_date(r) or date.min, reverse=True)
+    return out[:max_n]
+
+
+def capture_twins(page, *, plan: dict, out: Path, effective: Optional[date] = None) -> dict:
+    """Drive an already open, signed-in page through the twin pull plan. Writes
+    <out>/capture_twins.json (merged into the deal by `capture rebuild`)."""
+    out.mkdir(parents=True, exist_ok=True)
+    eff = effective or date.today()
+    run = Runner(page, out)
+    opened = 0
+    for a in plan["anchors"]:
+        run.open_search()
+        sid = run.search_address(a["address"])
+        run.log(f"anchor {a['address']} ({a.get('why') or 'twin pull'}): property {sid}")
+        run.open_comparables_tab()
+        run.set_data_set_both()
+        seen: list = []
+        for lo, hi in area_windows(eff, plan["months"]):
+            rows = run.apply_filters(filter_values(lo, hi, TWIN_SQFT, plan["miles"]),
+                                     f"twins {a['address']} {lo}..{hi}")
+            seen += rows
+            run.log(f"  {lo} to {hi}: {len(rows)} rows, {len(sold_sales(rows))} sold"
+                    + (" (row cap reached: nearest only)" if len(rows) >= ROW_CAP else ""))
+            # the table shows the last search only: open viewers while it is shown
+            for r in twin_targets(rows, plan["price"], plan["max_viewers"],
+                                  skip=set(run.rec.details)):
+                if run.open_viewer(mapper._pid(r, None)):
+                    opened += 1
+    capd = run.rec.capture()
+    (out / "capture_twins.json").write_text(json.dumps(capd, indent=1, default=str),
+                                            encoding="utf-8")
+    summary = {"anchors": len(plan["anchors"]), "details": len(capd["details"]),
+               "searches": len(capd["comparables"]), "viewers_opened": opened}
+    run.log(f"wrote {out / 'capture_twins.json'}: {summary}")
+    return summary
+
+
+def twins(args) -> int:
+    from playwright.sync_api import sync_playwright
+    plan = load_anchors(Path(args.anchors))
+    out = Path(args.out)
+    with sync_playwright() as pw:
+        ctx, page = _launch(pw)
+        try:
+            if not wait_for_signin(page):
+                print("capture stopped: nobody signed in to PropStream within "
+                      f"{LOGIN_WAIT_S // 60} minutes", file=sys.stderr)
+                return 2
+            print(json.dumps(capture_twins(page, plan=plan, out=out), indent=1))
+            return 0
+        except CaptureError as e:
+            print(f"capture stopped: {e}", file=sys.stderr)
+            return 3
+        finally:
+            ctx.close()
 
 
 def _download(request, plan: list, photo_dir: Path, run: Runner) -> tuple[int, int]:

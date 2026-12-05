@@ -160,3 +160,116 @@ def test_thin_attached_kept_out_of_main_model():
     assert "attached" not in a["regressors"]
     assert a["lines"]["gla"]["coef"] == b["lines"]["gla"]["coef"]
     assert a["lines"]["attached"].get("diagnostic") and "side fit" in a["lines"]["attached"]["reason"]
+
+
+# ------------------------------------------------- rare type: 24-month window
+
+def _old(i, att, months_ago):
+    from datetime import timedelta
+    c = _comp(i, att)
+    c.closing_date = SYN_EFF - timedelta(days=int(months_ago * 30.44))
+    return c
+
+
+def test_rare_type_widens_same_type_window_only():
+    subj = _subj("zero_lot_line")
+    comps = [_comp(1, "zero_lot_line"), _old(2, "zero_lot_line", 17), _old(3, "zero_lot_line", 19),
+             _old(4, "detached", 17), _old(5, "zero_lot_line", 26)]
+    st = {c.comp_id: (s, r) for c, s, r in screen(comps, subj, "as_is", SYN_EFF)}
+    assert st["c1"][0] == st["c2"][0] == st["c3"][0] == "used"
+    assert st["c4"][0] == "support_only" and "(> 12)" in st["c4"][1]    # other type: 12 months
+    assert st["c5"][0] == "rejected"                                    # > 24 months
+
+
+def test_common_type_keeps_12_months():
+    subj = _subj("zero_lot_line")
+    comps = [_comp(i, "zero_lot_line") for i in range(3)] + [_old(7, "zero_lot_line", 17)]
+    st = {c.comp_id: s for c, s, _ in screen(comps, subj, "as_is", SYN_EFF)}
+    assert st["c7"] == "support_only"
+
+
+def test_condo_twin_is_support_with_reason():
+    c = _comp(1, "condo")
+    c.characteristics.condo_twin = True
+    out = screen([c], _subj("zero_lot_line"), "as_is", SYN_EFF)
+    assert out[0][1] == "support_only" and "condo-platted twin home" in out[0][2]
+    assert screen([c], _subj("detached"), "as_is", SYN_EFF)[0][1] == "rejected"
+
+
+def test_condo_twin_classified():
+    t, src, ev = classify({"landUse": "Condominium (Residential)", "lotSquareFeet": 5489,
+                           "subdivision": "SANDY LANE CONDO"})
+    assert t == "condo" and "condo-platted twin home" in src
+    t, src, _ = classify({"landUse": "Condominium (Residential)", "lotSquareFeet": 65091,
+                          "address": {"unitNumber": "2"}})
+    assert t == "condo" and "twin" not in src
+
+
+def test_old_untimed_comp_weight_reduced():
+    from comping.compute.reconcile import weights
+    rt = _rt()
+    subj = _subj("zero_lot_line")
+    new, old = _comp(1, "zero_lot_line"), _old(2, "zero_lot_line", 18)
+    rows = [build_row(c, subj, "as_is", SYN_EFF, rt) for c in (new, old)]
+    w, why = weights(rows, [new, old])
+    assert w["c1"] > w["c2"] and "x0.75" in why["c2"] and "x0.75" not in why["c1"]
+
+
+def test_row_candidates_for_rare_type_and_assessor_confirms_price():
+    from comping.propstream.mapper import _row_candidates
+    def row(pid, apn, lot, price, use="Single Family Residential"):
+        return {"id": int(pid), "propertyId": int(pid), "apn": apn, "landUse": use,
+                "lotSquareFeet": lot, "lastSaleAmount": price,
+                "lastSaleDate": 1752969600000,           # 2025-07-20
+                "address": {"streetAddress": f"{pid} Main St", "cityName": "Elkhorn",
+                            "stateCode": "WI", "zip": "53121"}}
+    cap = {"details": {}, "comparables": [{"body": {}, "rows": [
+        row("11", "YRE 00028", 5881, 307000), row("12", "YD 00052", 10890, 250000),
+        row("13", "YSLC 00001", 5489, 274900, "Condominium (Residential)")]}]}
+    rec = {"found": True, "neighborhood": "34 Rendon Condo - Elkhorn", "year_built": 1994,
+           "sales": [{"date": "2025-07-20", "price": 307000.0, "validity": "valid",
+                      "document": "1115212", "conveyance": "W/C D"}]}
+    subj = _subj("zero_lot_line")
+    out = {c.source_ids["propstream_id"]: c for c in _row_candidates(cap, "99", subj,
+                                                                       "zero_lot_line", {"11": rec})}
+    assert set(out) == {"11", "13"}                       # detached row left out
+    assert out["11"].characteristics.attachment == "zero_lot_line"
+    assert out["11"].unresolved_issue is None             # assessor confirmed the price
+    assert out["13"].characteristics.condo_twin
+    assert _row_candidates(cap, "99", subj, "detached", {}) == []
+
+
+def test_attachment_study_with_town_indicators():
+    # town B is 20% dearer and holds most twin homes: without town indicators the
+    # twin effect is biased up; with them it is recovered
+    rng = random.Random(9)
+    sales = mult_area_sales(rng, 900)
+    for s in sales:
+        b = rng.random() < 0.5
+        s["town"] = "B" if b else "A"
+        zll = rng.random() < (0.35 if b else 0.03)
+        s["attachment"] = "zero_lot_line" if zll else "detached"
+        s["price"] = round(s["price"] * (1.2 if b else 1.0) * (0.92 if zll else 1.0), -2)
+    plain = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND)
+    grp = feature_rates(sales, effective_date=SYN_EFF, time_rate_pct_per_month=MULT_TREND,
+                        group_field="town")
+    assert abs(grp["lines"]["attached"]["pct"] - (-8.0)) < 2.5
+    assert plain["lines"]["attached"]["pct"] > grp["lines"]["attached"]["pct"] + 4
+    assert "grp:town=A" in grp["regressors"]
+
+
+def test_twin_pull_plan_and_targets():
+    from pathlib import Path
+    from comping.propstream.runner import load_anchors, twin_targets
+    plan = load_anchors(Path(__file__).resolve().parents[1] / "pulls" / "twins-elkhorn.yaml")
+    assert plan["months"] == 24 and len(plan["anchors"]) >= 5
+    def row(pid, apn, lot, price, use="Single Family Residential", yb=1994):
+        return {"id": int(pid), "propertyId": int(pid), "apn": apn, "landUse": use,
+                "lotSquareFeet": lot, "lastSaleAmount": price, "yearBuilt": yb,
+                "lastSaleDate": 1752969600000, "mlsListingStatus": "SOLD",
+                "address": {"streetAddress": f"{pid} Main"}}
+    rows = [row(1, "YN1 00006A", 6534, 300000), row(2, "YD 00052", 10890, 300000),
+            row(3, "YSLC 00001", 5489, 275000, "Condominium (Residential)"),
+            row(4, "YN1 00002A", 5532, 146000)]
+    got = [r["id"] for r in twin_targets(rows, (200000, 400000), 10)]
+    assert sorted(got) == [1, 3]

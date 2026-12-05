@@ -70,6 +70,25 @@ def text_hit(text: Optional[str]) -> Optional[str]:
     return m.group(0).strip() if m else None
 
 
+def condo_twin_evidence(row: dict, detail: dict, texts, unit, legal: str) -> Optional[str]:
+    """Why a condo looks like a twin home (one unit of a side-by-side pair on
+    its own small parcel), else None: twin wording in the listing, or a parcel
+    of its own (no unit number) of at most SMALL_LOT_SF."""
+    for src, text in texts:
+        hit = text_hit(text)
+        if hit:
+            return f'{src} "{hit}"'
+    lot_sf = _num(_get(row, "lotSquareFeet") or _get(detail, "lotSquareFeet"))
+    if not unit and not re.match(r"\s*UNIT\s", legal or "", re.I) and lot_sf \
+            and lot_sf <= SMALL_LOT_SF:
+        return f"own {int(lot_sf):,} sf parcel, no unit number"
+    return None
+
+
+def is_condo_twin(source: Optional[str]) -> bool:
+    return "condo-platted twin home" in (source or "")
+
+
 def classify(row: Optional[dict] = None, detail: Optional[dict] = None,
              assessor: Optional[dict] = None, *, year_built: Optional[int] = None,
              lot_acres: Optional[float] = None) -> tuple[str, str, Optional[str]]:
@@ -87,21 +106,28 @@ def classify(row: Optional[dict] = None, detail: Optional[dict] = None,
     a_use, a_style = str(arec.get("land_use") or ""), str(arec.get("style") or "")
     nbhd = str(arec.get("neighborhood") or "")
 
-    # 1. condominium
+    # 1. condominium (a condo-platted twin home is still a condo; see condo_twin)
+    ml = detail.get("mlsListing") if isinstance(detail.get("mlsListing"), dict) else {}
+    texts = (("listing remarks", detail.get("details")),
+             ("MLS listing remarks", ml.get("details")),
+             ("listing remarks", row.get("remarks")))
+    condo = None
     if CONDO.search(use):
-        return "condo", "PropStream land use", use
-    if re.search(r"\bcondo", sub, re.I):
-        return "condo", "subdivision name", sub
-    if CONDO.search(a_use) or CONDO.search(a_style):
-        return "condo", "assessor land use / style", a_use or a_style
-    if unit or re.match(r"\s*UNIT\s+\S+", legal, re.I):
-        return "condo", "unit number", f"unit {unit}" if unit else legal[:40]
+        condo = ("PropStream land use", use)
+    elif re.search(r"\bcondo", sub, re.I):
+        condo = ("subdivision name", sub)
+    elif CONDO.search(a_use) or CONDO.search(a_style):
+        condo = ("assessor land use / style", a_use or a_style)
+    elif unit or re.match(r"\s*UNIT\s+\S+", legal, re.I):
+        condo = ("unit number", f"unit {unit}" if unit else legal[:40])
+    if condo:
+        twin = condo_twin_evidence(row, detail, texts, unit, legal)
+        if twin:
+            return "condo", f"{condo[0]}; condo-platted twin home", f"{condo[1]}; {twin}"
+        return "condo", condo[0], condo[1]
 
     # 2. listing text (PropStream detail remarks, MLS remarks)
-    ml = detail.get("mlsListing") if isinstance(detail.get("mlsListing"), dict) else {}
-    for src, text in (("listing remarks", detail.get("details")),
-                      ("MLS listing remarks", ml.get("details")),
-                      ("listing remarks", row.get("remarks"))):
+    for src, text in texts:
         hit = text_hit(text)
         if hit:
             return "zero_lot_line", src, f'"{hit}"'

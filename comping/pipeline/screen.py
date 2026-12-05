@@ -19,7 +19,8 @@ FALLBACK_STATUSES = {"listing_text", "assessor_prior"}   # no-photo condition ra
 GLA_BAND = 0.25          # R5
 SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
 REJECT_AGE_MONTHS = 24   # older -> rejected
-MIN_SAME_ATTACHMENT = 3  # fewer same-type comps: different-type comps stay eligible
+MIN_SAME_ATTACHMENT = 3  # fewer same-type comps: the attachment type is rare
+RARE_TYPE_AGE_MONTHS = 24  # same-type window when the type is rare (KB 6.2 extension)
 DATA_LINES = [("gla_sf", "gla"), ("baths_full", "bath_full"), ("baths_half", "bath_half"),
               ("bsmt_finished_sf", "bsmt_finish"), ("garage_stalls", "garage_stall")]
 
@@ -49,7 +50,8 @@ def _r2(comp: Comp) -> Optional[str]:
 
 
 def screen_one(comp: Comp, subject: Subject, premise: str,
-               effective_date: date) -> tuple[str, Optional[str]]:
+               effective_date: date, *,
+               support_age_months: float = SUPPORT_AGE_MONTHS) -> tuple[str, Optional[str]]:
     support: list[str] = []
 
     # R18
@@ -59,7 +61,11 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     sa = subject.valued_characteristics(premise).attachment
     ca = comp.characteristics.attachment
     if ca == "condo" and sa != "condo":
-        return "rejected", f"condominium; the subject is {sa or 'not a condo'}"
+        if comp.characteristics.condo_twin and sa == "zero_lot_line":
+            support.append("condo-platted twin home: shown as support, kept out of the main "
+                           "comps (a condo, not a fee-simple zero-lot-line parcel)")
+        else:
+            return "rejected", f"condominium; the subject is {sa or 'not a condo'}"
     # R2
     why = _r2(comp)
     if why:
@@ -109,8 +115,9 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     age = months_between(contract, effective_date)
     if age > REJECT_AGE_MONTHS:
         return "rejected", f"contract {age:.1f} months before the effective date (> 24)"
-    if age > SUPPORT_AGE_MONTHS:
-        support.append(f"contract {age:.1f} months before the effective date (> 12)")
+    if age > support_age_months:
+        support.append(f"contract {age:.1f} months before the effective date "
+                       f"(> {support_age_months:g})")
     # R3
     if comp.sale_type in DISTRESSED and (comp.condition is None
                                          or comp.condition_confidence == "none"):
@@ -144,17 +151,29 @@ def screen(candidates: list[Comp], subject: Subject, premise: str,
            effective_date: date) -> list[tuple[Comp, str, Optional[str]]]:
     """Apply the screening rules in order (SPEC 4). See module docstring.
 
-    Attachment (after the per-comp rules): when the subject is zero lot line
-    or detached and at least MIN_SAME_ATTACHMENT eligible comps share its type,
-    eligible comps of the other type become support only. With fewer, they stay
-    eligible; the grid adjusts them only with a measured attached rate and
-    otherwise leaves the difference unadjusted (flagged, grade capped)."""
+    Attachment (after the per-comp rules), when the subject is zero lot line or
+    detached:
+    * rare type: fewer than MIN_SAME_ATTACHMENT eligible same-type comps within
+      12 months. Same-type comps are then screened again with a 24-month window
+      (RARE_TYPE_AGE_MONTHS) before any other-type comp counts; the run time-
+      adjusts them when the trend is significant and otherwise flags them and
+      lowers their weight (compute.reconcile.weights).
+    * with at least MIN_SAME_ATTACHMENT eligible same-type comps, eligible comps
+      of the other type become support only. With fewer, run.value_premise
+      keeps them only if a measured attached rate exists (else support only,
+      shown as context)."""
     from comping.pipeline.rank import attachment_mismatch
     out = [(c, *screen_one(c, subject, premise, effective_date)) for c in candidates]
     sa = subject.valued_characteristics(premise).attachment
     if sa not in ("detached", "zero_lot_line"):
         return out
     same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
+    if same < MIN_SAME_ATTACHMENT:
+        out = [(c, *screen_one(c, subject, premise, effective_date,
+                               support_age_months=RARE_TYPE_AGE_MONTHS))
+               if c.characteristics.attachment == sa and s != "used" else (c, s, r)
+               for c, s, r in out]
+        same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
     if same < MIN_SAME_ATTACHMENT:
         return out
     return [(c, "support_only", f"attachment {c.characteristics.attachment} differs from the "

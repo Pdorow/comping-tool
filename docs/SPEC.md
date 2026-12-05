@@ -254,11 +254,25 @@ Input: a deal file (JSON), the contract the browser worker will later emit:
 Attachment (`comping/attachment.py`, on Characteristics.attachment: detached /
  zero_lot_line / condo / unknown; set by the mapper for subject, candidates and area sales
  with its source; extra.yaml overrides the subject): a condo comp is rejected for a
- non-condo subject. When the subject is zero lot line or detached and >= 3 eligible
- comps share its type, eligible comps of the other type become support_only; with fewer
- they stay eligible, the grid applies the derived `attached` rate (usd, derived only, no
- starter row) when usable (|t| >= 2, >= 5 sales a side) and otherwise lists the
- difference in `row.unadjusted`; run.py then flags it and caps the grade at C.
+ non-condo subject, except a condo-platted twin home (condo_twin) for a zero-lot-line
+ subject: support only, with that reason. Rare type: fewer than 3 eligible same-type
+ comps within 12 months -> same-type comps are screened again with a 24-month window
+ (RARE_TYPE_AGE_MONTHS) before any other-type comp counts; such a comp is time-adjusted
+ when the trend is significant, else flagged and weighted x0.75 (reconcile.weights). With
+ >= 3 eligible same-type comps, other-type comps become support_only. With fewer,
+ run.value_premise keeps other-type comps only when a usable derived `attached` rate
+ exists (usd, derived only, no starter row; |t| >= 2, >= 5 sales a side) and the grid
+ applies it; otherwise they are support only, "shown as context, not blended into the
+ value". For a zero-lot-line subject the mapper also builds candidates from sold rows
+ whose detail was not captured (same type, or condo twins): facts from the row and the
+ assessor, condition at best the assessor prior (support only for ARV until listing text,
+ photos or a person rates them). A summary-field price is confirmed (issue cleared) when
+ the assessor records the same valid sale within 1%.
+ Attachment study: area sales from other towns (a wider pull, `capture twins`) go to
+ deal["attachment_sales"], never to area_sales or comps (other-town candidates cross a
+ boundary, R4); rates_gate measures the attached line on subject-town plus those sales
+ with one town indicator per town (feature_rates group_field), all other lines from the
+ subject town alone.
 `rank.py`: `rank(comps, subject, premise, effective_date) -> list[(comp, score)]` KB 6.3: transparent
  additive score (same subdivision, condition match to premise, count of differing features,
  attachment mismatch -3, recency, distance, verification); same-attachment comps sort first. Pick top 3-6 `used` ensuring bracketing where possible.

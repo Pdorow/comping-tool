@@ -81,6 +81,7 @@ class Characteristics(_Base):
     style: Optional[str] = None            # ranch / two_story / split_level / ...
     quality: Optional[str] = None          # Q1-Q6
     attachment: Optional[str] = None       # detached / zero_lot_line / condo / unknown
+    condo_twin: Optional[bool] = None      # a condo-platted twin home (support only)
 
 
 @dataclass

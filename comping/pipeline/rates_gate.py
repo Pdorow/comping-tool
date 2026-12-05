@@ -341,6 +341,24 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
         fr = feature_rates(area_sales, effective_date=effective_date,
                            time_rate_pct_per_month=tr, price_level=pl.get("price_level"),
                            level_gla=pl.get("median_gla"), min_n=min_n)
+    # attachment study: when the deal carries sales from other towns
+    # (attachment_sales, from a wider twin-home pull), the attached line comes
+    # from one model on the subject town's area sales plus those, with a town
+    # indicator per town; every other line stays from the subject town alone.
+    extra_att = [a for a in (deal.get("attachment_sales") or []) if isinstance(a, dict)]
+    if fr is not None and extra_att:
+        town = (deal.get("subject") or {}).get("city") or "subject town"
+        pool = [dict(a, town=a.get("town") or town) for a in area_sales] + extra_att
+        fa = feature_rates(pool, effective_date=effective_date, time_rate_pct_per_month=tr,
+                           price_level=pl.get("price_level"), level_gla=pl.get("median_gla"),
+                           min_n=min_n, group_field="town")
+        La = dict(fa["lines"]["attached"])
+        La["reason"] = ((La.get("reason") or "") + f"; attachment study across towns "
+                        f"({', '.join(f'{k} {v}' for k, v in sorted(fa.get('groups', {}).items()))}), "
+                        "town indicators in the model").lstrip("; ")
+        fr["lines"]["attached"] = La
+        fr["attachment_study"] = {"n": fa["n"], "groups": fa.get("groups"),
+                                  "regressors": fa["regressors"]}
     info["price_level"] = pl or {"price_level": None, "basis": None,
                                  "note": "no area sales: no price level"}
     info["features"] = fr

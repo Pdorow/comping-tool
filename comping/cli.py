@@ -10,6 +10,7 @@
   comping capture login
   comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
   comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml [--municipality Elkhorn]
+  comping capture twins --anchors pulls/twins-elkhorn.yaml --out deals/<slug>
       [--premise as_is|arv] [--purpose offer] [--extra extra.yaml] [--max-candidates 20]
 
 Data lives under env COMPING_DATA_DIR (default ./data).
@@ -167,6 +168,12 @@ def cmd_capture(args) -> int:
             return 3
         print(json.dumps(fill_rates(deal), indent=1))
         return 0
+    if args.action == "twins":
+        if not args.anchors or not args.out:
+            print("capture twins needs --anchors (plan YAML) and --out (the deal folder)",
+                  file=sys.stderr)
+            return 1
+        return runner.twins(args)
     if not args.address or not args.out:
         print("capture deal needs --address and --out", file=sys.stderr)
         return 1
@@ -202,8 +209,10 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("action", choices=["check"])
     rt.set_defaults(fn=cmd_rates)
     cp = sub.add_parser("capture", help="PropStream browser capture")
-    cp.add_argument("action", choices=["login", "deal", "rebuild"],
-                    help="rebuild: re-make deal.json from a saved capture, with assessor facts")
+    cp.add_argument("action", choices=["login", "deal", "rebuild", "twins"],
+                    help="rebuild: re-make deal.json from a saved capture, with assessor facts; "
+                         "twins: the twin-home pull of an --anchors plan into --out")
+    cp.add_argument("--anchors", help="twin pull plan YAML (pulls/twins-*.yaml)")
     cp.add_argument("--address", help='"<street>, <city>, WI"')
     cp.add_argument("--out", help="output folder, e.g. deals/<slug>")
     cp.add_argument("--premise", choices=["as_is", "arv"], default="as_is")

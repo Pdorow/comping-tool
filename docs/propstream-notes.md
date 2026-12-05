@@ -79,3 +79,31 @@ primaryImagePath.
 7. Finished basement is not in the data; it can only come from photos or remarks.
 8. During the first session every request to images.propstream.com returned 503,
    including on PropStream's own search page, so photo download is untested.
+
+## UI observations for the browser runner (2026-12-05)
+
+- After sign-in the app lands on `https://app.propstream.com/search`. A logged-out
+  session redirects to `https://login.propstream.com/?prompt=login`.
+- A "PropStream Updates" popup can cover the page on first load; it has a "Close"
+  button at the bottom.
+- Search box placeholder: "Enter State, County, City, Zip Code(s) or APN #". Typing
+  shows a react-autosuggest list (`li#react-autowhatever-1--item-0` is the first
+  suggestion); the app calls `/property/suggestionsnew?q=...`. Choosing an address
+  suggestion opens the property panel at `/search/<propertyId>`.
+- Property panel tabs (text): Property Details, MLS Details, Comparables & Nearby
+  Listings, Demographics, Tax Information, Mortgage & Transaction History,
+  Documents & Reports.
+- Comparables tab: "Data Set" radios (Public Record / MLS / Both); "Comparable
+  Search" form with Date Range (two date inputs, MM/DD/YYYY), Square Footage
+  min/max, Distance (Miles), Bedrooms, Bathrooms, Lot Size, Year Built min/max,
+  Property Class, Status (select: Sold ...), Property Type, Public Record Sale
+  Situation, Subdivision; a "Reset" link. Changing a control re-runs the search
+  (POST /property/comparables). The results table has columns Address, Property
+  Type, Photo (camera icon), Status ("MLS Sold" / "Public Record Sold"), Date,
+  Amount, with a checkbox per row.
+- Clicking a row's camera icon opens a full-panel photo viewer (thumbnails grouped
+  under a month-year label, e.g. "July 2022") and loads that property's detail
+  JSON (`?m=G`). The viewer closes with an X at top right.
+- Prefer reading the JSON responses (Playwright `page.on("response")`) over
+  reading the table text. Use text/role locators, not CSS class names (class
+  names are hashed).

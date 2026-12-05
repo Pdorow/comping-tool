@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import statistics
 import uuid
 from dataclasses import replace
@@ -575,6 +576,16 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     actives = list(deal.get("actives") or [])
     trend = time_trend(area_sales, eff) if area_sales else None
     market = _market_memo(area_sales, actives, eff, trend, deal)
+    area_rej = [r for r in deal.get("area_sales_rejected") or [] if isinstance(r, dict)]
+    if area_rej:
+        by_reason: dict = {}
+        for r in area_rej:
+            k = re.sub(r"\s*\(.*\)$", "", str(r.get("reason") or "unknown"))
+            by_reason[k] = by_reason.get(k, 0) + 1
+        market["area_sales_rejected"] = {"n": len(area_rej), "by_reason": by_reason}
+        out["area_sales_rejected"] = market["area_sales_rejected"]
+        notes.append(f"area sales left out at intake: {len(area_rej)} ("
+                     + ", ".join(f"{k}: {v}" for k, v in sorted(by_reason.items())) + ")")
     row["market_memo"] = market
     store.save_run(row)
 
@@ -657,6 +668,9 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     notes.extend(main["notes"])
     if main.get("rate_info"):
         notes.extend(f"rates: {p}" for p in main["rate_info"].get("problems") or [])
+        trim = ((main["rate_info"].get("features") or {}).get("trim") or {})
+        if trim.get("note"):
+            notes.append(f"rates: {trim['note']}")
     block = _block(main)
     out["comps"] = _comp_rows(main)
     out["rates_used"] = _rates_used(main)

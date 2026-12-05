@@ -462,12 +462,22 @@ def dedupe_rows(rows: list[dict]) -> list[dict]:
     return out
 
 
-def _all_rows(capture: dict) -> list[dict]:
+def _all_rows(capture: dict, tag_window: bool = False) -> list[dict]:
+    """Every comparables row of every pull. With tag_window, each row (a copy)
+    carries "_pull_window": (saleDateMin, saleDateMax) of the search it came from."""
     rows: list[dict] = []
     for c in capture.get("comparables") or []:
         r = c.get("rows") if isinstance(c, dict) else None
-        if isinstance(r, list):
-            rows.extend(x for x in r if isinstance(x, dict))
+        if not isinstance(r, list):
+            continue
+        win = None
+        if tag_window:
+            body = c.get("body") or {}
+            lo, hi = to_date(body.get("saleDateMin")), to_date(body.get("saleDateMax"))
+            win = (lo, hi) if (lo or hi) else None
+        for x in r:
+            if isinstance(x, dict):
+                rows.append({**x, "_pull_window": win} if tag_window else x)
     return rows
 
 
@@ -481,26 +491,74 @@ def _details(capture: dict) -> dict:
     return out
 
 
-def area_sales_from(rows: list[dict], details: Optional[dict] = None) -> list[dict]:
-    """area_sales records from every sold row (any radius). Same price rules as
-    comp_from; non-arms-length sales (quit claim, sheriff, estate, REO, multi-parcel)
-    are left out; condition is unknown (None). Duplicate sales collapse."""
+def _in_window(d: date, win: Optional[tuple]) -> bool:
+    lo, hi = win
+    return (lo is None or d >= lo) and (hi is None or d <= hi)
+
+
+def area_sales_split(rows: list[dict], details: Optional[dict] = None) -> tuple[list, list]:
+    """(area_sales, rejected) from sold rows (any radius). Same price rules as
+    comp_from. Left out, each with a reason in `rejected`: no honest price,
+    non-arms-length (quit claim, sheriff, estate, REO, related party ...),
+    multi-parcel, more than one residential unit, and a sale date outside every
+    pull window the row came from (e.g. an old public-record sale on a row the
+    app returned for a recent MLS sale). Duplicate sales collapse.
+
+    Each area sale carries date, price, gla_sf, beds, baths, garage stalls,
+    year_built, lot_acres and units; finished basement and condition are
+    unknown (None)."""
     details = {str(k): v for k, v in (details or {}).items()}
-    seen, out = set(), []
+    windows: dict = {}
+    for r in rows:
+        if isinstance(r, dict) and r.get("_pull_window"):
+            windows.setdefault(_pid(r, None), []).append(r["_pull_window"])
+    seen, out, rej = set(), [], []
+
+    def reject(pid, d, reason):
+        rej.append({"property_id": pid, "sale_date": d.isoformat() if d else None,
+                    "reason": reason})
+
     for r in dedupe_rows(rows):
         pid = _pid(r, None)
         c = comp_from(r, details.get(pid))
-        if c is None or c.sale_type != "arms_length" or c.multi_parcel:
+        if c is None:
+            reject(pid, _row_date(r), "no honest price or sale date")
             continue
         key = (pid, c.closing_date)
         if key in seen:
             continue
         seen.add(key)
-        ch = c.characteristics
-        out.append({"date": c.closing_date.isoformat(), "price": c.sale_price,
-                    "gla_sf": ch.gla_sf, "baths_full": ch.baths_full,
-                    "baths_half": ch.baths_half, "garage_stalls": ch.garage_stalls,
-                    "bsmt_finished_sf": None, "condition": None})
+        units = _num(_first(r.get("residentialUnits"), (details.get(pid) or {}).get("residentialUnits")))
+        if c.sale_type != "arms_length":
+            reject(pid, c.closing_date, f"not arm's length ({c.sale_type})")
+        elif c.multi_parcel:
+            reject(pid, c.closing_date, "multi-parcel sale")
+        elif units is not None and units > 1:
+            reject(pid, c.closing_date, f"more than one residential unit ({int(units)})")
+        elif windows.get(pid) and not any(_in_window(c.closing_date, w) for w in windows[pid]):
+            reject(pid, c.closing_date, "sale date outside the pull window")
+        else:
+            ch = c.characteristics
+            out.append({"date": c.closing_date.isoformat(), "price": c.sale_price,
+                        "gla_sf": ch.gla_sf, "beds": ch.beds, "baths_full": ch.baths_full,
+                        "baths_half": ch.baths_half, "garage_stalls": ch.garage_stalls,
+                        "bsmt_finished_sf": None, "condition": None,
+                        "year_built": ch.year_built, "lot_acres": ch.lot_acres,
+                        "units": int(units) if units is not None else None})
+    return out, rej
+
+
+def area_sales_from(rows: list[dict], details: Optional[dict] = None) -> list[dict]:
+    """area_sales records only (see area_sales_split for the rules)."""
+    return area_sales_split(rows, details)[0]
+
+
+def reject_summary(rejected: list[dict]) -> dict:
+    """{reason (without the detail in brackets): count}."""
+    out: dict = {}
+    for r in rejected or []:
+        k = re.sub(r"\s*\(.*\)$", "", str(r.get("reason") or "?"))
+        out[k] = out.get(k, 0) + 1
     return out
 
 
@@ -565,12 +623,14 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         if k in SUBJECT_KEYS:
             subj[k] = extra.pop(k)
     eff = to_date(effective_date)
+    area, area_rej = area_sales_split(
+        [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details)
     deal: dict = {
         "subject": subj, "purpose": purpose, "premise": premise,
         "effective_date": eff.isoformat(),
         "candidates": [c.to_dict() for c in _candidates(capture, sid, subject)],
-        "area_sales": area_sales_from(
-            [r for r in _all_rows(capture) if _pid(r, None) != sid], details),
+        "area_sales": area,
+        "area_sales_rejected": area_rej,
         "actives": [],
         "interior_seen": False,
     }

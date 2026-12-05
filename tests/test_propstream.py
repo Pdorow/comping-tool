@@ -131,7 +131,7 @@ def test_area_sales(cap):
     rows = [r for c in cap["comparables"] for r in c["rows"]]
     a = area_sales_from(rows, cap["details"])
     keys = {"date", "price", "gla_sf", "baths_full", "baths_half", "garage_stalls",
-            "bsmt_finished_sf", "condition"}
+            "bsmt_finished_sf", "condition", "beds", "year_built", "lot_acres", "units"}
     assert all(set(x) == keys for x in a)
     assert sum(1 for x in a if x["price"] == 300000) == 1           # deduped across pulls
     assert any(x["gla_sf"] == 1400 for x in a)                       # wide-pull rows included
@@ -232,3 +232,33 @@ def test_extra_subject_characteristics_are_merged():
                       extra={"subject": {"characteristics": {"bsmt_finished_sf": 0}}})
     ch = deal["subject"]["characteristics"]
     assert ch["bsmt_finished_sf"] == 0 and ch["gla_sf"]
+
+
+def test_area_sales_rejects_are_logged(cap):
+    from comping.propstream.mapper import area_sales_split, reject_summary
+    rows = [r for c in cap["comparables"] for r in c["rows"]]
+    base = {"type": "U", "squareFeet": 1500, "bedrooms": 3, "bathrooms": 2.0,
+            "lastSaleAmount": 251234, "lastSaleDate": 1773162000000, "yearBuilt": 1990,
+            "lotSquareFeet": 9000, "residentialUnits": 1}
+    two_unit = {**base, "propertyId": "9001", "id": "9001", "residentialUnits": 2}
+    win = (date(2026, 1, 1), date(2026, 12, 5))
+    old = {**base, "propertyId": "9002", "id": "9002", "lastSaleDate": 1473336000000,  # 2016
+           "mlsSaleDate": None, "_pull_window": win}
+    inside = {**base, "propertyId": "9003", "id": "9003", "_pull_window": win}
+    a, rej = area_sales_split(rows + [two_unit, old, inside], cap["details"])
+    reasons = {r["property_id"]: r["reason"] for r in rej}
+    assert reasons["9001"] == "more than one residential unit (2)"
+    assert reasons["9002"] == "sale date outside the pull window"
+    assert any("not arm's length" in r for r in reasons.values())       # quit claim, now logged
+    s = reject_summary(rej)
+    assert s["more than one residential unit"] == 1 and s["sale date outside the pull window"] == 1
+    assert all(x["units"] in (None, 1) for x in a)
+    kept = [x for x in a if x["price"] == 251234]
+    assert len(kept) == 1 and kept[0]["year_built"] == 1990 and kept[0]["lot_acres"] and kept[0]["beds"] == 3
+
+
+def test_build_deal_carries_area_rejects_and_controls(cap):
+    deal = build_deal(cap, subject_property_id="1000", purpose="offer", premise="as_is",
+                      effective_date=EFF)
+    assert isinstance(deal["area_sales_rejected"], list) and deal["area_sales_rejected"]
+    assert any(x["year_built"] for x in deal["area_sales"])

@@ -381,10 +381,23 @@ def _grouped_check(line: str, rows: list[tuple[float, float, dict]]) -> dict:
     out = {"available": False, "method": None, "log_effect": None, "pct": None,
            "n_strata": 0, "n": 0, "note": ""}
     data = []
+    by_cond = line == "gla" and any(s.get("condition") in CONDITIONS for _, _, s in rows)
+    yb_cuts = None
+    if line == "gla" and not by_cond:
+        ybs = [y for _, _, s in rows if (y := _num(s.get("year_built"))) is not None]
+        if len(ybs) >= max(12, 0.8 * len(rows)):
+            yb_cuts = np.quantile(ybs, [1 / 3, 2 / 3])
     for p, g, s in rows:
         if line == "gla":
             v = math.log(g)
-            stratum_key = s.get("condition") if s.get("condition") in CONDITIONS else "?"
+            if by_cond:
+                stratum_key = s.get("condition") if s.get("condition") in CONDITIONS else "?"
+            elif yb_cuts is not None:
+                y = _num(s.get("year_built"))
+                stratum_key = ("yb" + str(int(np.searchsorted(yb_cuts, y, side="right")))
+                               if y is not None else "?")
+            else:
+                stratum_key = "?"
         else:
             v = _feature_value(s, line)
             stratum_key = None
@@ -426,10 +439,54 @@ def _grouped_check(line: str, rows: list[tuple[float, float, dict]]) -> dict:
         return out
     b = num / den
     out.update(available=True, log_effect=b, n_strata=used, n=n_used,
-               method=("median ln(price) of larger vs smaller houses within condition groups"
+               method=(("median ln(price) of larger vs smaller houses within "
+                        + ("condition groups" if by_cond else
+                           "year-built terciles" if yb_cuts is not None else "one group"))
                        if line == "gla" else
                        "median ln(price) with more vs less of the feature within GLA quartile bands"))
     out["pct"] = b if line == "gla" else (math.exp(-b if line == "condition" else b) - 1.0) * 100.0
+    return out
+
+
+TRIM_MAD = 2.5      # residuals beyond this many robust SDs (1.4826 x MAD) are trimmed
+TRIM_CAP = 0.10     # ... unless more than this share of the sample would go
+
+
+def _trim_pass(rows: list, regs: list, val) -> dict:
+    """Fit the log-price model once on the rows where every regressor is known,
+    flag residuals beyond TRIM_MAD robust SDs of the median residual. Returns
+    {applied, n_trimmed, n, threshold, over_cap, note, dropped_ids (row indexes)}."""
+    out = {"applied": False, "n_trimmed": 0, "n": 0, "threshold": TRIM_MAD,
+           "cap": TRIM_CAP, "over_cap": False, "note": "", "dropped_ids": []}
+    idx = [i for i, (_, _, s) in enumerate(rows) if all(val(s, c) is not None for c in regs)]
+    n = len(idx)
+    out["n"] = n
+    if n <= len(regs) + 5:
+        out["note"] = "residual trim skipped: too few sales"
+        return out
+    y = np.asarray([math.log(rows[i][0]) for i in idx])
+    X = np.column_stack([np.ones(n)] + [np.asarray([val(rows[i][2], c) for i in idx])
+                                        for c in regs])
+    beta, _, _ = _ols(X, y)
+    e = y - X @ beta
+    med = float(np.median(e))
+    mad = float(np.median(np.abs(e - med))) * 1.4826
+    if mad <= 0:
+        out["note"] = "residual trim skipped: no residual spread"
+        return out
+    flag = [idx[k] for k in range(n) if abs(e[k] - med) > TRIM_MAD * mad]
+    if not flag:
+        out["note"] = f"residual trim: no sale beyond {TRIM_MAD:g} MAD"
+        return out
+    if len(flag) > TRIM_CAP * n:
+        out.update(over_cap=True, n_trimmed=0,
+                   note=(f"residual trim not applied: {len(flag)} of {n} sales beyond "
+                         f"{TRIM_MAD:g} MAD exceeds the {TRIM_CAP:.0%} cap (sample too dirty: "
+                         "weak support)"))
+        return out
+    out.update(applied=True, n_trimmed=len(flag), dropped_ids=flag,
+               note=f"residual trim: {len(flag)} of {n} sales beyond {TRIM_MAD:g} MAD removed "
+                    "before the fit")
     return out
 
 
@@ -513,6 +570,16 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
 
     def val(s, c):
         return _feature_value(s, c) if c in _FEATURE_FIELD else _extra_value(s, c)
+
+    # one pass of residual trimming before the final fit (KB 8.9 step 9): sales
+    # whose residual is beyond TRIM_MAD robust SDs of the median residual are
+    # dropped, unless that would remove more than TRIM_CAP of the sample
+    trim = _trim_pass(rows, regs, val)
+    res["trim"] = trim
+    if trim["applied"]:
+        drop_ids = set(trim["dropped_ids"])
+        rows = [r for i, r in enumerate(rows) if i not in drop_ids]
+    trim.pop("dropped_ids", None)
 
     dropped: list[tuple[str, float]] = []
     gla_wrong = False
@@ -631,4 +698,10 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
                 L["check_note"] = f"grouped data differs by a factor of {max(ratio, 1 / ratio):.1f} (> 2)"
             else:
                 L["check_note"] = f"grouped data within a factor of 2 (ratio {ratio:.2f})"
+    if trim.get("over_cap"):
+        for c in FEATURE_LINES:
+            L = lines[c]
+            if L["coef"] is not None and L["in_model"]:
+                L["weak_support"] = True
+                L["check_note"] = "; ".join(x for x in (L.get("check_note"), trim["note"]) if x)
     return res

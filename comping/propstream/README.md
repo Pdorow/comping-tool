@@ -114,3 +114,7 @@ a human. Never try to solve a CAPTCHA or re-authenticate on your own.
   `arms_length` with a note in `verification_log`.
 - Candidate photos are attached only from a qualifying image set (see step 7).
 - `estimatedValue` (PropStream's AVM) is never used.
+- Area sales carry year built, lot acres, beds and units (the rate model uses ln lot and
+  year built as controls). Left out, each logged in `deal["area_sales_rejected"]` with a
+  reason (the run reports the counts): no honest price, not arm's length, multi-parcel,
+  more than one residential unit, sale date outside the pull window it came from.

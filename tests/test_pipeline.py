@@ -437,7 +437,7 @@ def test_derived_rates_end_to_end_without_starter_sheet(store):
     for ln in ("gla", "bath_full", "garage_stall", "bsmt_finish", "cond:C5->C4"):
         r = rates[ln]
         assert (r["source"], r["level"], r["is_fallback"]) == ("derived", "local", False), ln
-        assert r["n"] == 400 and "t=" in r["basis"] and "price level" in r["basis"]
+        assert 388 <= r["n"] <= 400 and "t=" in r["basis"] and "price level" in r["basis"]
     assert rates["bath_full"]["effect"]["pct"] == pytest.approx(MULT_TRUE["bath_full"], abs=2.0)
     assert rates["cond:C4->C3"]["effect"]["pct"] == pytest.approx(MULT_TRUE["condition"], abs=2.5)
     # every condition step carries the same derived per-step dollars
@@ -522,3 +522,36 @@ def test_pct_of_value_rows_and_condition_step_override():
     rt3, info3 = build_rate_table(dict(deal, area_sales=[]), EFF, max_months=6)
     assert rt3.get("bath_full") is None
     assert any("no price level" in p for p in info3["problems"])
+
+
+def test_trim_reported_on_derived_rates():
+    from _synth import MULT_TREND, mult_area_sales
+    import random as _r
+    from comping.pipeline.rates_gate import build_rate_table
+    from datetime import date as _d
+    sales = mult_area_sales(_r.Random(3), 300)
+    for s in sales[:5]:
+        s["price"] *= 0.4
+    d = {"subject": {"address": "x", "characteristics": {"gla_sf": 1500}}, "premise": "as_is",
+         "area_sales": sales}
+    rt, info = build_rate_table(d, _d(2026, 12, 5), max_months=12)
+    tr = info["features"]["trim"]
+    assert tr["applied"] and tr["n_trimmed"] >= 5
+    derived = [r for r in rt.rates if r.source == "derived" and r.line != "time"]
+    assert derived and all("residual trim" in r.basis for r in derived)
+
+
+def test_area_sale_rejects_logged_in_run(store):
+    from _synth import asis_deal
+    from comping.pipeline.run import run_deal
+    d = asis_deal()
+    d["area_sales_rejected"] = [
+        {"property_id": "1", "sale_date": "2016-09-08", "reason": "sale date outside the pull window"},
+        {"property_id": "2", "sale_date": "2026-05-01", "reason": "more than one residential unit (2)"},
+        {"property_id": "3", "sale_date": "2026-04-01", "reason": "more than one residential unit (24)"}]
+    out = run_deal(d, store, rate=False)
+    assert out["area_sales_rejected"] == {"n": 3, "by_reason": {
+        "sale date outside the pull window": 1, "more than one residential unit": 2}}
+    assert any(n.startswith("area sales left out at intake: 3") for n in out["notes"])
+    assert "area sales left out at intake: 3" in out["memo_markdown"]
+    assert store.get_run(out["run_id"])["market_memo"]["area_sales_rejected"]["n"] == 3

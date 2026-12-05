@@ -272,6 +272,9 @@ def _derived_basis(line: str, L: dict, fr: dict, pl_txt: str) -> str:
         txt += f": {L['check_note']}"
     if L.get("weak_support"):
         txt += " [weak support]"
+    trim = (fr or {}).get("trim") or {}
+    if trim.get("applied") or trim.get("over_cap"):
+        txt += f"; {trim['note']}"
     if line == "condition" and L.get("observed_range"):
         lo, hi = L["observed_range"]
         txt += f"; conditions observed {lo}..{hi}, same percent applied to every step"

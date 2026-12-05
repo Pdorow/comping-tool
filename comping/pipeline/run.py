@@ -29,7 +29,7 @@ from comping.compute import (apply_caps, base_grade, bracketing, build_row,
 from comping.models import (CONDITIONS, GRADES, PREMISES, PURPOSES, Comp, MaoInputs,
                             Rate, RateTable, Subject)
 from comping.pipeline.memo import build_memo
-from comping.pipeline.rank import rank, score_comp, select_used
+from comping.pipeline.rank import attachment_mismatch, rank, score_comp, select_used
 from comping.pipeline.rates_gate import PROJECT_ROOT, build_rate_table
 from comping.pipeline.screen import FALLBACK_STATUSES, has_source_id, screen
 from comping.compute.grid import _condition_steps
@@ -218,6 +218,23 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             else:
                 keep.append(c)
         eligible = keep
+    # attachment: other-type comps enter the value only with a measured rate
+    sa = subject.valued_characteristics(premise).attachment
+    others = [c for c in eligible if attachment_mismatch(c, subject, premise)]
+    if sa in ("detached", "zero_lot_line") and others:
+        rt_a = rt0 if provisional else build_rate_table(
+            deal, eff, max_months=12, area_sales=area_sales, trend=trend,
+            subject_gla=subject.valued_characteristics(premise).gla_sf)[0]
+        if rt_a.get("attached") is None:
+            for c in others:
+                status[c.comp_id] = {"status": "support_only", "reason":
+                                     f"attachment {c.characteristics.attachment} differs from "
+                                     f"the subject's {sa} and there is no measured attachment "
+                                     "rate: shown as context, not blended into the value"}
+            ids = {c.comp_id for c in others}
+            eligible = [c for c in eligible if c.comp_id not in ids]
+            res["notes"].append(f"{len(others)} {('detached' if sa == 'zero_lot_line' else 'zero-lot-line')} "
+                                f"comp(s) kept as context only: no measured attachment rate")
     ranked = rank(eligible, subject, premise, eff, unadj)
     res["scores"] = {c.comp_id: s for c, s in ranked}
     res["score_parts"] = {c.comp_id: score_comp(c, subject, premise, eff, unadj)[1]
@@ -270,6 +287,12 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         status[c.comp_id] = {"status": "used", "reason": None}
     res["used"] = used
     res["rows"] = rows
+    for r in rows:
+        if (r.months or 0) > 12 and not any(gl.line == "time" for gl in r.lines):
+            res["flags"].append(
+                f"comp {r.comp_id}: contract {r.months:.1f} months old (same-type window "
+                "widened to 24 months, subject type rare); not time-adjusted (trend not "
+                "significant), weight x0.75")
     att_unadj = {r.comp_id: [u for u in r.unadjusted if u.startswith("attached")]
                  for r in rows}
     att_unadj = {k: v for k, v in att_unadj.items() if v}

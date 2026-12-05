@@ -309,6 +309,10 @@ def _feature_value(s: dict, line: str) -> Optional[float]:
 
 
 def _extra_value(s: dict, name: str) -> Optional[float]:
+    if name.startswith("grp:"):                 # group indicator (e.g. the town)
+        field, _, value = name[4:].partition("=")
+        g = s.get(field)
+        return None if g in (None, "") else (1.0 if str(g) == value else 0.0)
     f = _num(s.get(name))
     if name == "lot_acres":
         return math.log(f) if f is not None and f > 0 else None
@@ -510,7 +514,8 @@ MIN_GROUP_N = {"attached": 5}
 
 def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month: float = 0.0,
                   price_level: Optional[float] = None, min_n: int = 30,
-                  level_gla: Optional[float] = None) -> dict:
+                  level_gla: Optional[float] = None, group_field: Optional[str] = None,
+                  min_group_rows: int = 5) -> dict:
     """Every property-line rate from ONE log-price model on the area sales
     (KB 8.4, 8.9 steps 3, 5, 6, 9).
 
@@ -558,6 +563,18 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
 
     # regressors present on >= 80% of rows and varying
     candidates = [ln for ln in FEATURE_LINES] + list(_EXTRA_CONTROLS)
+    if group_field:
+        # one indicator per group (town) with enough rows, the largest group as base:
+        # an attachment study across towns compares within towns, not across them
+        counts: dict = {}
+        for _, _, s_ in rows:
+            g = s_.get(group_field)
+            if g not in (None, ""):
+                counts[str(g)] = counts.get(str(g), 0) + 1
+        big = sorted((k for k, v in counts.items() if v >= min_group_rows),
+                     key=lambda k: -counts[k])
+        candidates += [f"grp:{group_field}={k}" for k in big[1:]]
+        res["groups"] = counts
     regs: list[str] = []
     diagnostic: list[str] = []
     for c in candidates:

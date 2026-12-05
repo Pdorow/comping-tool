@@ -226,6 +226,13 @@ def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Pat
             log: Callable[[str], None] = print) -> dict:
     """Re-build <out>/deal.json from <out>/capture.json with assessor facts."""
     cap = json.loads((out / "capture.json").read_text())
+    tw = out / "capture_twins.json"          # a twin-home pull (capture twins), merged in
+    if tw.exists():
+        t = json.loads(tw.read_text())
+        cap = {**cap, "details": {**(t.get("details") or {}), **(cap.get("details") or {})},
+               "comparables": list(cap.get("comparables") or []) + list(t.get("comparables") or [])}
+        log(f"merged {tw.name}: {len(t.get('details') or {})} details, "
+            f"{len(t.get('comparables') or [])} searches")
     old = json.loads((out / "deal.json").read_text()) if (out / "deal.json").exists() else {}
     sid = subject_id_of(cap)
     recs = gather(cap, sid, data_dir, municipality, log=log)

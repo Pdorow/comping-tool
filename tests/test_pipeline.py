@@ -630,3 +630,19 @@ def test_skip_lines_leave_difference_unadjusted():
     row2 = build_row(c, s, "arv", EFF, rt, skip_lines={"bath_full"})
     assert "bath_full" not in row2.missing_rates
     assert any(u.startswith("bath_full +1") for u in row2.unadjusted)
+
+
+def test_rare_type_subject_other_type_comps_are_context_only(store):
+    # zero-lot-line subject, one same-type comp, the rest detached, no attachment
+    # in the area sales (so no measured rate): detached comps are support only and
+    # the run stops at R1 instead of blending them in.
+    deal = arv_deal()
+    deal["subject"]["characteristics"]["attachment"] = "zero_lot_line"
+    if deal["subject"].get("post_rehab"):
+        deal["subject"]["post_rehab"]["attachment"] = "zero_lot_line"
+    for i, c in enumerate(deal["candidates"]):
+        c["characteristics"]["attachment"] = "zero_lot_line" if i == 0 else "detached"
+    out = run_deal(deal, store, rater=FakeRater())
+    assert out["arv"] is None and "R1" in (out["arv_reason"] or "")
+    ctx = [c for c in out["candidates"] if "no measured attachment rate" in (c.get("reason") or "")]
+    assert len(ctx) >= 3

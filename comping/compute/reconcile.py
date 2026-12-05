@@ -26,7 +26,9 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
 
     w = 1 / (gross_pct + 0.02); x0.5 for an unresolved issue or unknown
     concessions (applied once); x0.9 for an estimated contract date; x1.25 for
-    same subdivision; then normalised. Returns (weights, reasons) keyed by comp_id;
+    same subdivision; x0.75 for a contract more than 12 months old with no time
+    line (a rare-type comp from the 24-month window, trend not significant);
+    then normalised. Returns (weights, reasons) keyed by comp_id;
     each reason is a '; '-joined string.
     """
     if not rows:
@@ -50,6 +52,9 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
         if estimated:
             w *= 0.9
             why.append("x0.9 contract date estimated")
+        if (r.months or 0) > 12 and not any(gl.line == "time" for gl in r.lines):
+            w *= 0.75
+            why.append(f"x0.75 contract {r.months:.1f} months old, not time-adjusted")
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")

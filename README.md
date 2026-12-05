@@ -45,6 +45,19 @@ Waukesha's Parcel Inquiry map, or assessordata.org (size and year built only)
 for Sun Prairie, Sheboygan and Pewaukee. Elsewhere the deal keeps PropStream facts alone and the
 memo says so. Coverage, field caveats and gaps: `docs/sources.md`.
 
+## Twin homes (zero lot line)
+
+Set `subject.characteristics.attachment: zero_lot_line` in extra.yaml when the
+records do not show it. Twin-home comps are preferred; if fewer than 3 sold in
+the last 12 months the window for twin homes widens to 24 months, and detached
+sales are shown as context only until the area sales measure a twin-vs-detached
+difference. To find more twin homes, a prepared pull plan opens each twin
+home's listing and searches nearby towns (run it only once someone has signed
+in to PropStream):
+
+    comping capture twins --anchors pulls/twins-elkhorn.yaml --out deals/437-patricia-st
+    comping capture rebuild --out deals/437-patricia-st --premise arv --extra deals/437-patricia-st/extra.yaml
+
 ## Rates
 
 Time and square-footage rates are derived per deal from the area sales in the

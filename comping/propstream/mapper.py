@@ -155,10 +155,40 @@ def _style(raw: Optional[str]) -> Optional[str]:
     return re.sub(r"[^a-z0-9]+", "_", s).strip("_") or None
 
 
+_WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4}
+_CAR_GARAGE = re.compile(r"\b(\d|one|two|three|four)(?:\.5)?[\s-]*(?:\+\s*)?car\b"
+                         r"([^.]{0,30}?)garage", re.I)
+
+
+def garage_from_remarks(detail: Optional[dict]) -> Optional[tuple[int, Optional[str], str]]:
+    """(stalls, type, source) from listing text such as "2 car attached garage"
+    (detail `details`, else `mlsListing.details`); type also from
+    `mlsListing.garageType`. None when the text gives no count."""
+    detail = detail or {}
+    ml = detail.get("mlsListing") if isinstance(detail.get("mlsListing"), dict) else {}
+    for src, text in (("listing remarks", detail.get("details")),
+                      ("MLS listing remarks", ml.get("details"))):
+        m = _CAR_GARAGE.search(text or "")
+        if not m:
+            continue
+        k = m.group(1).lower()
+        stalls = int(k) if k.isdigit() else _WORDNUM[k]
+        between = (m.group(2) or "").lower()
+        gt = str(ml.get("garageType") or "").lower()
+        gtype = ("detached" if "detach" in between or "detach" in gt else
+                 "attached" if "attach" in between or "attach" in gt else None)
+        return stalls, gtype, src
+    return None
+
+
 def characteristics_from(row: Optional[dict], detail: Optional[dict]) -> Characteristics:
     row, detail = row or {}, detail or {}
     full, half = _baths(row, detail)
     stalls, gtype = _garage(row, detail)
+    if stalls is None:      # no public-record garage: the listing text, if it says
+        g = garage_from_remarks(detail)
+        if g:
+            stalls, gtype = g[0], (gtype or g[1])
     lot_ac = _num(detail.get("lotAcres"))
     if lot_ac is None:
         lsf = _num(_first(detail.get("lotSquareFeet"), row.get("lotSquareFeet")))
@@ -397,6 +427,12 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
                else f"photos: {note}")
 
     ch = characteristics_from(row, detail)
+    if _garage(row, detail)[0] is None and ch.garage_stalls is not None:
+        log.append(f"garage stalls {ch.garage_stalls} from {garage_from_remarks(detail)[2]} "
+                   "(no public-record garage data)")
+    if not _num(_first(detail.get("livingSquareFeet"), row.get("livingSquareFeet"),
+                       detail.get("squareFeet"), row.get("squareFeet"))):
+        log.append("GLA unknown: no public-record or MLS square footage")
     lat = _num(_first(detail.get("latitude"), row.get("latitude")))
     lon = _num(_first(detail.get("longitude"), row.get("longitude")))
     sub = _first(detail.get("subdivision"), row.get("subdivision"))
@@ -649,9 +685,16 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         raise ValueError(f"no detail captured for subject property {sid}")
     subject = subject_from_detail(details[sid])
     subj = subject.to_dict()
+    fact_sources: dict = {}
+    if _garage({}, details[sid])[0] is None and subject.characteristics.garage_stalls is not None:
+        fact_sources["garage_stalls"] = garage_from_remarks(details[sid])[2]
     extra = dict(strip_pii(extra or {}))
     xs = dict(extra.pop("subject", None) or {})
     xch = xs.pop("characteristics", None)
+    for k in (xch if isinstance(xch, dict) else {}):
+        fact_sources[k] = "user (--extra)"
+    for k in (set(xs) | set(extra)) & (SUBJECT_KEYS | {"post_rehab"}):
+        fact_sources[k] = "user (--extra)"
     if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
         subj["characteristics"] = {**(subj.get("characteristics") or {}), **xch}
     xpr = xs.pop("post_rehab", None)
@@ -675,6 +718,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         "actives": [],
         "interior_seen": False,
     }
+    deal["subject_fact_sources"] = fact_sources
     deal.update(extra)
     if photo_dir:
         from comping.propstream.photos import attach_photos

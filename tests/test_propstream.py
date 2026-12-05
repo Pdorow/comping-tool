@@ -289,3 +289,42 @@ def test_is_single_family_and_area_reject():
            "lastSaleDate": 1773162000000, "landUse": "Condominium (Residential)"}
     a, rej = area_sales_split([row])
     assert not a and rej[0]["reason"] == "not single-family (Condominium (Residential))"
+
+
+def test_garage_from_listing_remarks_when_public_record_is_blank():
+    from comping.propstream.mapper import characteristics_from, garage_from_remarks
+    det = {"mlsListing": {"garageType": "Attached",
+                          "details": "Turn key home with a 2 car attached garage. Call 608-555-1212"}}
+    assert garage_from_remarks(det) == (2, "attached", "MLS listing remarks")
+    assert garage_from_remarks({"details": "Two-car detached garage out back."})[:2] == (2, "detached")
+    assert garage_from_remarks({"details": "Great yard, no garage mentioned."}) is None
+    ch = characteristics_from(None, det)
+    assert ch.garage_stalls == 2 and ch.garage_type == "attached"
+    # public record wins when present
+    assert characteristics_from(None, {**det, "parkingSpaces": 1}).garage_stalls == 1
+
+
+def test_comp_logs_garage_source_and_unknown_gla():
+    from comping.propstream import comp_from
+    det = _viewer_detail()
+    det.pop("squareFeet")
+    det["details"] = "Updated ranch with 3 car garage."
+    c = comp_from(None, det)
+    assert c.characteristics.garage_stalls == 3
+    assert any("garage stalls 3 from listing remarks" in x for x in c.verification_log)
+    assert any(x.startswith("GLA unknown") for x in c.verification_log)
+
+
+def test_subject_fact_sources(cap):
+    cap = copy.deepcopy(cap)
+    det = cap["details"]["1000"]
+    for k in ("parkingSpaces", "garageSquareFeet", "garageType"):
+        det.pop(k, None)
+    det["mlsListing"] = {"details": "Cozy home, 2 car attached garage."}
+    deal = build_deal(cap, subject_property_id="1000", purpose="offer", premise="as_is",
+                      effective_date=EFF, extra={"subject": {"characteristics": {"beds": 2}},
+                                                 "condition": "C4"})
+    src = deal["subject_fact_sources"]
+    assert src["garage_stalls"] == "MLS listing remarks"
+    assert src["beds"] == "user (--extra)" and src["condition"] == "user (--extra)"
+    assert deal["subject"]["characteristics"]["garage_stalls"] == 2

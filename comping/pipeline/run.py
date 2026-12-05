@@ -579,6 +579,8 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                  "escalate_to_human": False, "escalation_reasons": reasons,
                  "assumptions": assumptions, "notes": notes, "condition_range": None,
                  "comps": [], "rates_used": [], "candidates": [],
+                 "fact_sources": (deal.get("fact_sources")
+                                  if isinstance(deal.get("fact_sources"), dict) else None),
                  "code_version": row["code_version"]}
 
     def finish(status: str) -> dict:

@@ -288,3 +288,37 @@ by condition_confidence. Runs that stop at `needs_human` are counted separately.
 `comping run deal.json`, `comping show RUN_ID`, `comping review RUN_ID`,
 `comping apply-review file.yaml`, `comping backtest dir/`, `comping rates check`
 (lists lines with no starter rate).
+
+`comping capture login|deal|rebuild`: PropStream browser capture
+(`comping/propstream/README.md`). `rebuild` re-makes `deal.json` from a saved
+`capture.json` with public assessor facts; it makes no PropStream visits. It
+exits 3 when an assessor source shows a CAPTCHA, block page, error or a page it
+does not know.
+
+## 7. assessor sources  (`comping/assessor/`)
+
+Public assessor records fill the facts PropStream leaves blank or gets wrong
+(size, finished basement, garage, baths, sale validity). Coverage and gaps:
+`docs/sources.md`.
+
+- `gather.source_for(city, municipality=None)` picks the source from each
+  property's postal city: Accurate Appraisal towns (`MUNICIPALITY_BY_CITY`,
+  e.g. Elkhorn) -> `accurate.py`; Milwaukee -> `milwaukee.py`; Madison ->
+  `madison.py`; anything else -> no source, PropStream facts alone.
+  `--municipality` forces an Accurate municipality for every property.
+- Every source returns the same record shape (`gla_sf` above grade,
+  `bsmt_finished_sf`, `beds`, `baths_full`, `baths_half`, `year_built`,
+  `garage_type`, `garage_stalls_est`, `acres`, `units`, `land_use`, `style`,
+  `stories`, `sales` [{date, price, validity, conveyance}], `permits`, `found`,
+  `source`). A fact a source does not hold is None, never 0, so
+  `mapper.merge_facts` falls back to PropStream for it.
+- Fact order: assessor, PropStream, listing text; the user's `extra.yaml` wins.
+  An assessor `units` count above 1 rejects a candidate ("assessor record: N
+  dwelling units") and sets the area-sale unit count.
+- `deal["fact_sources"]` = {subject_city, subject_source, subject_found,
+  looked_up, found_by_source, note}. The memo prints the note under
+  "Property facts", including "No public assessor source is wired for <city>:
+  property facts are from PropStream alone" when there is none.
+- Owner names and mailing addresses are never stored by any source. Each source
+  caches on disk under `<data dir>/assessor/<source>/` so a property (or file)
+  is fetched once; a block, CAPTCHA or download error stops the run, no retry loop.

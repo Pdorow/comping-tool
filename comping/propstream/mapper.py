@@ -658,6 +658,9 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
             continue
         seen.add(key)
         units = _num(_first(r.get("residentialUnits"), (details.get(pid) or {}).get("residentialUnits")))
+        arec = assessor.get(pid) or {}
+        if arec.get("found") and arec.get("units") is not None:
+            units = float(arec["units"])          # the assessor's unit count wins
         sfr = is_single_family(r, details.get(pid))
         if sfr is False:
             reject(pid, c.closing_date, f"not single-family ({r.get('landUse') or '?'})")
@@ -725,6 +728,13 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
             if rejected is not None:
                 rejected.append({"comp_id": c.comp_id, "reason":
                                  f"not single-family ({_first(det.get('landUse'), (row or {}).get('landUse'))})"})
+            continue
+        arec = (assessor or {}).get(pid) or {}
+        if arec.get("found") and (arec.get("units") or 0) > 1:
+            if rejected is not None:
+                rejected.append({"comp_id": c.comp_id, "reason":
+                                 f"assessor record: {arec['units']} dwelling units "
+                                 f"({arec.get('land_use') or '?'})"})
             continue
         mu = _listing_multi_unit(det, c.closing_date)
         if mu:

@@ -119,7 +119,13 @@ a human. Never try to solve a CAPTCHA or re-authenticate on your own.
   reason (the run reports the counts): no honest price, not arm's length, multi-parcel,
   more than one residential unit, sale date outside the pull window it came from.
 
-## Assessor facts (Accurate Appraisal)
+## Assessor facts (Accurate Appraisal, Milwaukee, Madison)
+
+`comping capture rebuild` chooses the source from each property's postal city
+(`comping/assessor/gather.py`, `source_for`): Accurate Appraisal towns, the City
+of Milwaukee's open data (`milwaukee.py`), the City of Madison's parcel layer
+(`madison.py`). Other cities keep PropStream facts and the memo says so. Coverage,
+field caveats and gaps: `docs/sources.md`. The Accurate details follow.
 
 PropStream leaves size, finished basement and garage blank on most Walworth
 sales. `comping/assessor/accurate.py` reads the public building card from the
@@ -127,7 +133,7 @@ Accurate Appraisal portal (contract assessor for ~110 Wisconsin municipalities,
 including Elkhorn, Delavan, Whitewater, Williams Bay and Sheboygan Falls).
 
     comping capture rebuild --out deals/437-patricia-st --premise arv \
-        --extra deals/437-patricia-st/extra.yaml --municipality Elkhorn
+        --extra deals/437-patricia-st/extra.yaml     # --municipality X forces an Accurate town
 
 re-makes `deal.json` from the saved `capture.json`; it makes no PropStream visits.
 It looks up the subject, every candidate and every area row that is not plainly

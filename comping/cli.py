@@ -9,7 +9,7 @@
   comping rates check
   comping capture login
   comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
-  comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml --municipality Elkhorn
+  comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml [--municipality Elkhorn]
       [--premise as_is|arv] [--purpose offer] [--extra extra.yaml] [--max-candidates 20]
 
 Data lives under env COMPING_DATA_DIR (default ./data).
@@ -210,7 +210,8 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--purpose", default="offer")
     cp.add_argument("--extra", help="YAML of user facts merged into the deal")
     cp.add_argument("--max-candidates", type=int, default=20)
-    cp.add_argument("--municipality", help="Accurate Appraisal municipality, e.g. Elkhorn")
+    cp.add_argument("--municipality", help="force an Accurate Appraisal municipality, e.g. Elkhorn "
+                    "(default: source chosen from each property's city)")
     cp.set_defaults(fn=cmd_capture)
     return p
 

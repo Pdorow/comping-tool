@@ -177,6 +177,9 @@ def build_memo(out: dict) -> str:
         L.append(f"- Confidence grade: {out['confidence']} (before caps: "
                  f"{out.get('grade_before_caps')})")
     L.append(f"- Code version: {_safe(out.get('code_version'))}")
+    fs = out.get("fact_sources") or {}
+    if fs.get("note"):
+        L.append(f"- Property facts: {_safe(fs['note'])}")
     L.append("")
 
     if out.get("escalation_reasons"):

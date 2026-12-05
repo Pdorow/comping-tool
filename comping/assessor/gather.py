@@ -13,9 +13,29 @@ from typing import Callable, Optional
 
 from comping.propstream import mapper
 
-# PropStream postal city -> Accurate municipality, when they differ. Most
-# Walworth "Elkhorn" addresses with a 'Y' tax key are the City of Elkhorn.
+# PropStream postal city -> assessor source. Accurate Appraisal towns map to
+# their portal municipality (most Walworth "Elkhorn" addresses with a 'Y' tax
+# key are the City of Elkhorn). Milwaukee and Madison use the cities' own
+# public data. A postal city can include parcels of a neighbouring town; those
+# simply are not found and keep PropStream facts.
 MUNICIPALITY_BY_CITY = {"elkhorn": "Elkhorn"}
+CITY_SOURCES = {"milwaukee": "milwaukee", "madison": "madison"}
+SOURCE_LABELS = {"accurate": "Accurate Appraisal portal",
+                 "milwaukee": "City of Milwaukee MPROP + sales data (CC-BY)",
+                 "madison": "City of Madison parcel layer"}
+
+
+def source_for(city: Optional[str], municipality: Optional[str] = None) -> Optional[tuple]:
+    """(source name, Accurate municipality or None) for a postal city, or None
+    when no public assessor source is wired for it (PropStream facts alone)."""
+    if municipality:
+        return ("accurate", municipality)
+    c = (city or "").strip().lower()
+    if c in MUNICIPALITY_BY_CITY:
+        return ("accurate", MUNICIPALITY_BY_CITY[c])
+    if c in CITY_SOURCES:
+        return (CITY_SOURCES[c], None)
+    return None
 
 
 def targets(capture: dict, subject_id: str) -> list[dict]:
@@ -50,30 +70,86 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
     return out
 
 
+def _open(name: str, data_dir: Path, log):
+    if name == "accurate":
+        from comping.assessor import accurate
+        return accurate.AccurateClient(data_dir, log=log).__enter__()
+    if name == "milwaukee":
+        from comping.assessor.milwaukee import MilwaukeeSource
+        return MilwaukeeSource(data_dir, log=log)
+    if name == "madison":
+        from comping.assessor.madison import MadisonSource
+        return MadisonSource(data_dir, log=log)
+    raise ValueError(name)
+
+
 def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optional[str] = None,
-           log: Callable[[str], None] = print, client=None) -> dict:
-    """{pid: record} for every target (records with found=False are kept so
-    the caller can count misses). Stops at the first AssessorBlocked (raised)."""
-    from comping.assessor import accurate
+           log: Callable[[str], None] = print, client=None, clients: Optional[dict] = None) -> dict:
+    """{pid: record} for every target whose city has a source (records with
+    found=False are kept so the caller can count misses). Each property's
+    source is chosen from its postal city (source_for). Stops at the first
+    AssessorBlocked (raised). client: an Accurate client (tests); clients:
+    {source name: client}."""
     tg = targets(capture, subject_id)
     recs: dict = {}
-    own = client is None
-    if own:
-        client = accurate.AccurateClient(data_dir, log=log).__enter__()
+    given = dict(clients or {})
+    if client is not None:
+        given["accurate"] = client
+    opened: dict = {}
+
+    def get(name):
+        if name in given:
+            return given[name]
+        if name not in opened:
+            opened[name] = _open(name, data_dir, log)
+        return opened[name]
+
     try:
         for i, t in enumerate(tg, 1):
-            muni = municipality or MUNICIPALITY_BY_CITY.get(t["city"].strip().lower())
-            if not muni:
-                log(f"assessor: no Accurate municipality for {t['city']!r}; skipped {t['pid']}")
+            src = source_for(t["city"], municipality)
+            if not src:
+                log(f"assessor: no public assessor source for {t['city']!r}; "
+                    f"{t['pid']} keeps PropStream facts")
                 continue
-            rec = client.lookup(muni, t["parcel"], t["address"])
+            name, muni = src
+            c = get(name)
+            rec = c.lookup(muni, t["parcel"], t["address"]) if name == "accurate" \
+                else c.lookup(t["parcel"], t["address"])
             recs[t["pid"]] = rec if rec is not None else {"found": False}
+            if rec is not None:
+                rec.setdefault("source_name", name)
             if i % 10 == 0:
-                log(f"assessor: {i}/{len(tg)} looked up ({client.fetched} fetched from the portal)")
+                log(f"assessor: {i}/{len(tg)} looked up")
     finally:
-        if own:
-            client.__exit__(None, None, None)
+        for c in opened.values():
+            c.__exit__(None, None, None)
     return recs
+
+
+def coverage(capture: dict, subject_id: str, recs: dict,
+             municipality: Optional[str] = None) -> dict:
+    """What the memo says about where property facts came from."""
+    tg = targets(capture, subject_id)
+    subj = next((t for t in tg if t["pid"] == str(subject_id)), None)
+    city = (subj or {}).get("city") or ""
+    src = source_for(city, municipality)
+    found = {}
+    for r in recs.values():
+        if r.get("found"):
+            n = r.get("source_name") or "accurate"
+            found[n] = found.get(n, 0) + 1
+    srec = recs.get(str(subject_id)) or {}
+    if not src:
+        note = (f"No public assessor source is wired for {city or 'this city'}: property "
+                "facts are from PropStream alone (public record and MLS).")
+    else:
+        note = (f"Property facts from the {SOURCE_LABELS[src[0]]} for "
+                f"{sum(found.values())} of {len(tg)} properties; PropStream for the rest.")
+        if not srec.get("found"):
+            note += " The subject was not found there."
+    return {"subject_city": city, "subject_source": src[0] if src else None,
+            "subject_found": bool(srec.get("found")), "looked_up": len(tg),
+            "found_by_source": found, "note": note}
 
 
 def fill_rates(deal: dict) -> dict:
@@ -109,7 +185,9 @@ def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Pat
     deal = mapper.build_deal(cap, subject_property_id=sid, purpose=purpose, premise=premise,
                              effective_date=eff, photo_dir=str(photo_dir) if photo_dir.exists() else None,
                              extra=extra, assessor=recs)
+    deal["fact_sources"] = coverage(cap, sid, recs, municipality)
     (out / "deal.json").write_text(json.dumps(deal, indent=1, default=str))
     found = sum(1 for r in recs.values() if r.get("found"))
-    log(f"assessor records: {found} of {len(recs)} properties found")
+    log(f"assessor records: {found} of {len(recs)} properties found. "
+        + deal["fact_sources"]["note"])
     return deal

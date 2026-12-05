@@ -29,7 +29,19 @@ comping backtest DIR/          # hold-out accuracy on sold houses with the price
 ```
 
 A deal file is the JSON described in `docs/SPEC.md` section 4. The PropStream
-browser worker will write these files; they can also be written by hand.
+browser worker writes these files; they can also be written by hand.
+
+```
+comping capture deal --address "437 Patricia St, Elkhorn, WI" --out deals/437-patricia-st
+comping capture rebuild --out deals/437-patricia-st --premise arv \
+    --extra deals/437-patricia-st/extra.yaml   # adds public assessor facts
+comping run deals/437-patricia-st/deal.json
+```
+
+`rebuild` picks the assessor source from each property's city: Accurate
+Appraisal towns (Elkhorn ...), the City of Milwaukee's open data, or the City of
+Madison's parcel layer. Elsewhere the deal keeps PropStream facts alone and the
+memo says so. Coverage, field caveats and gaps: `docs/sources.md`.
 
 ## Rates
 

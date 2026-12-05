@@ -33,6 +33,12 @@ def parse_street(address: Optional[str]) -> Optional[dict]:
     s = (address or "").split(",")[0].upper().replace(".", " ")
     s = re.sub(r"\s+(APT|UNIT|#|STE)\s*\S+$", "", s)
     toks = s.split()
+    if len(toks) > 1 and re.match(r"^[NSEW]\d+$", toks[0]) and re.match(r"^[NSEW]\d+$", toks[1]):
+        toks = [toks[0] + toks[1]] + toks[2:]                   # 'W239 N1046' -> 'W239N1046'
+    if toks and re.match(r"^[NSEW]\d+[NSEW]\d+$", toks[0]):   # Waukesha grid: N27W27000
+        return {"num": toks[0], "dir": "", "name": " ".join(
+            t for t in toks[1:-1] if t) if len(toks) > 2 and toks[-1] in _TYPES else " ".join(toks[1:]),
+            "type": _TYPES.get(toks[-1], "") if len(toks) > 2 else ""}
     m = re.match(r"^(\d+)(?:[A-Z]|-+[A-Z]|-\d+[A-Z]?)?$", toks[0]) if toks else None
     if not m:                                   # 9306-9308, 9324--A, 12B are fine
         return None
@@ -43,7 +49,7 @@ def parse_street(address: Optional[str]) -> Optional[dict]:
     t = ""
     if len(rest) > 1 and rest[-1] in _TYPES:
         t, rest = _TYPES[rest[-1]], rest[:-1]
-    return {"num": re.sub(r"\D", "", num), "dir": d, "name": " ".join(rest), "type": t}
+    return {"num": num, "dir": d, "name": " ".join(rest), "type": t}
 
 
 def street_key(num, d, name) -> tuple:

@@ -122,14 +122,18 @@ def _q(s: str) -> str:
     return s.replace("'", "''")
 
 
-class MadisonSource:
-    """lookup(parcel, address) -> record or None (cache first)."""
+class ArcGISParcelSource:
+    """One paced ArcGIS layer query per property, cached per parcel or address.
+    Subclasses set name, LAYER, FIELDS, SOURCE, LABEL, record_from and the
+    where clauses."""
 
     name = "madison"
+    LAYER, FIELDS, SOURCE, LABEL = LAYER, FIELDS, SOURCE, "Madison"
+    Blocked = None                     # set below (MadisonBlocked)
 
     def __init__(self, data_dir: Path, log: Callable[[str], None] = print,
                  fetch: Optional[Callable[[str, dict], dict]] = None, pause=PAUSE_S):
-        self.dir = Path(data_dir) / "assessor" / "madison"
+        self.dir = Path(data_dir) / "assessor" / self.name
         self.log = log
         self.fetch = fetch or _get_json
         self.pause = pause
@@ -142,6 +146,31 @@ class MadisonSource:
     def __exit__(self, *exc):
         return False
 
+    # -- per-source parts
+    def record_from(self, attrs: dict) -> dict:
+        return record_from(attrs)
+
+    def parcel_key(self, parcel: Optional[str]) -> Optional[str]:
+        p12 = digits(parcel)
+        return p12 if len(p12) == 12 else None
+
+    def parcel_where(self, key: str) -> str:
+        return f"Parcel = '{key}'"
+
+    def address_where(self, st: dict) -> str:
+        where = f"HouseNbr = {int(st['num'])} AND UPPER(StreetName) = '{_q(st['name'])}'"
+        if st["dir"]:
+            where += f" AND UPPER(StreetDir) = '{st['dir']}'"
+        return where
+
+    def pick(self, rows: list[dict]) -> list[dict]:
+        return [r for r in rows if not (r.get("Unit") or "").strip()] or rows
+
+    def url_for(self, attrs: dict) -> Optional[str]:
+        return ("https://www.cityofmadison.com/assessor/property/propertydata.cfm?ParcelN="
+                f"{attrs.get('Parcel')}")
+
+    # -- shared
     def _wait(self):
         lo, hi = self.pause
         gap = random.uniform(lo, hi) - (time.monotonic() - self._last)
@@ -152,55 +181,60 @@ class MadisonSource:
     def _query(self, where: str) -> list[dict]:
         self._wait()
         self.fetched += 1
-        d = self.fetch(LAYER, {"where": where, "outFields": ",".join(FIELDS),
-                               "returnGeometry": "false", "f": "json"})
+        try:
+            d = self.fetch(self.LAYER, {"where": where, "outFields": ",".join(self.FIELDS),
+                                        "returnGeometry": "false", "f": "json"})
+        except AssessorBlocked:
+            raise
+        except Exception as e:           # network or HTTP error: stop, no retry loop
+            raise MadisonBlocked(f"{self.LABEL} parcel layer request failed: {e}") from e
         if "error" in d:
-            raise MadisonBlocked(f"Madison parcel layer error: {d['error']}")
+            raise MadisonBlocked(f"{self.LABEL} parcel layer error: {d['error']}")
         return [f.get("attributes") or {} for f in d.get("features") or []]
 
     def _path(self, key: str) -> Path:
         return self.dir / (re.sub(r"[^A-Za-z0-9]+", "-", key).strip("-").lower() + ".json")
 
+    def _rec(self, hit: dict) -> dict:
+        rec = self.record_from(hit["attributes"])
+        rec.update({k: hit[k] for k in ("found", "matched_by", "source", "url", "fetched")})
+        return rec
+
     def lookup(self, parcel: Optional[str], address: str = "") -> Optional[dict]:
-        p12 = digits(parcel)
-        key = p12 if len(p12) == 12 else (address or p12)
+        pk = self.parcel_key(parcel)
+        key = pk or address or digits(parcel)
         if not key:
             return None
         path = self._path(key)
         if path.exists():
             hit = json.loads(path.read_text())
-            if not hit.get("found"):
-                return None
-            rec = record_from(hit["attributes"])
-            rec.update({k: hit[k] for k in ("found", "matched_by", "source", "url", "fetched")})
-            return rec
+            return self._rec(hit) if hit.get("found") else None
         rows, how = [], "parcel"
-        if len(p12) == 12:
-            rows = self._query(f"Parcel = '{p12}'")
+        if pk:
+            rows = self._query(self.parcel_where(pk))
         if not rows:
             st = parse_street(address)
             how = "address"
-            if st and st["num"]:
-                where = f"HouseNbr = {int(st['num'])} AND UPPER(StreetName) = '{_q(st['name'])}'"
-                if st["dir"]:
-                    where += f" AND UPPER(StreetDir) = '{st['dir']}'"
-                rows = self._query(where)
+            if st and st["num"].isdigit():
+                rows = self._query(self.address_where(st))
                 if len(rows) > 1:
-                    rows = [r for r in rows if not (r.get("Unit") or "").strip()] or rows
+                    rows = self.pick(rows)
         self.dir.mkdir(parents=True, exist_ok=True)
         if len(rows) != 1:
             if len(rows) > 1:
-                self.log(f"assessor: {address or parcel!r} matches {len(rows)} Madison parcels; skipped")
+                self.log(f"assessor: {address or parcel!r} matches {len(rows)} "
+                         f"{self.LABEL} parcels; skipped")
             else:
-                self.log(f"assessor: no Madison parcel for {address or parcel!r}")
+                self.log(f"assessor: no {self.LABEL} parcel for {address or parcel!r}")
             path.write_text(json.dumps({"found": False, "query": key,
                                         "fetched": date.today().isoformat()}))
             return None
         attrs = scrub(rows[0])
-        hit = {"found": True, "matched_by": how, "source": SOURCE, "attributes": attrs,
-               "url": f"https://www.cityofmadison.com/assessor/property/propertydata.cfm?ParcelN={attrs.get('Parcel')}",
-               "fetched": date.today().isoformat()}
+        hit = {"found": True, "matched_by": how, "source": self.SOURCE, "attributes": attrs,
+               "url": self.url_for(attrs), "fetched": date.today().isoformat()}
         path.write_text(json.dumps(hit, indent=1))
-        rec = record_from(attrs)
-        rec.update({k: hit[k] for k in ("found", "matched_by", "source", "url", "fetched")})
-        return rec
+        return self._rec(hit)
+
+
+class MadisonSource(ArcGISParcelSource):
+    """City of Madison: lookup(parcel, address) -> record or None (cache first)."""

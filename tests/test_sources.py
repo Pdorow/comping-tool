@@ -248,11 +248,46 @@ def test_madison_error_stops(tmp_path):
 # ---------------------------------------------------------- choice and merge
 
 def test_source_for():
-    assert source_for("Elkhorn") == ("accurate", "Elkhorn")
+    assert source_for("Elkhorn") == ("accurate", ["Elkhorn"])
     assert source_for(" Milwaukee ") == ("milwaukee", None)
     assert source_for("MADISON") == ("madison", None)
-    assert source_for("Waukesha") is None and source_for("Sheboygan") is None
-    assert source_for("Waukesha", "Elkhorn") == ("accurate", "Elkhorn")
+    assert source_for("Racine") is None and source_for("Kenosha") is None
+    assert source_for("Waukesha") == ("waukesha", None)
+    assert source_for("Sheboygan") == ("assessordata", None)
+    assert source_for("Waukesha", "Elkhorn") == ("accurate", ["Elkhorn"])
+
+
+def test_accurate_towns_come_from_the_portal_list(tmp_path):
+    from comping.assessor.accurate import municipality_names
+    names = municipality_names()                         # shipped snapshot of the dropdown
+    assert {"Elkhorn", "Delavan", "Whitewater", "Monona", "Cudahy",
+            "Sheboygan Falls"} <= set(names)
+    assert not ({"Test City", "Demonstration", "Waukesha Comm"} & set(names))
+    assert source_for("Delavan", names=names) == ("accurate", ["Delavan"])
+    assert source_for("Sheboygan Falls", names=names) == ("accurate", ["Sheboygan Falls"])
+    assert source_for("Walworth", names=names) == ("accurate", ["Walworth Village", "Walworth Town"])
+    assert source_for("Lake Geneva", names=names) is None       # Geneva is the town
+    saved = tmp_path / "assessor" / "accurate" / "municipalities.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"names": ["Elkhorn", "Newtown"]}))
+    assert municipality_names(tmp_path) == ["Elkhorn", "Newtown"]   # the portal's latest list wins
+
+
+def test_gather_tries_village_then_town(cap, tmp_path):
+    cap = _set_city(copy.deepcopy(cap), "Walworth")
+    t = targets(cap, "1000")
+
+    class Acc:
+        calls = []
+
+        def lookup(self, muni, parcel, address=""):
+            self.calls.append(muni)
+            return {"found": True, "gla_sf": 1000} if (muni == "Walworth Town"
+                                                        and parcel == t[0]["parcel"]) else None
+
+    acc = Acc()
+    recs = gather(cap, "1000", tmp_path, log=lambda m: None, client=acc)
+    assert recs["1000"]["found"] and acc.calls[:2] == ["Walworth Village", "Walworth Town"]
 
 
 class FakeSource:
@@ -292,7 +327,7 @@ def _csv_row():
 
 
 def test_gather_without_source_says_propstream_alone(cap, tmp_path):
-    cap = _set_city(copy.deepcopy(cap), "Waukesha")
+    cap = _set_city(copy.deepcopy(cap), "Racine")
     msgs = []
     recs = gather(cap, "1000", tmp_path, log=msgs.append, clients={})
     assert recs == {} and any("no public assessor source" in m for m in msgs)
@@ -327,6 +362,116 @@ def test_assessor_unit_count_rejects_multi_unit(cap):
 def test_memo_names_the_fact_source():
     from comping.pipeline.memo import build_memo
     md = build_memo({"subject_address": "x", "fact_sources": {
-        "note": "No public assessor source is wired for Waukesha: property facts are from "
+        "note": "No public assessor source is wired for Racine: property facts are from "
                 "PropStream alone (public record and MLS)."}})
-    assert "Property facts: No public assessor source is wired for Waukesha" in md
+    assert "Property facts: No public assessor source is wired for Racine" in md
+
+
+# ------------------------------------------------- City of Waukesha (no network)
+
+from comping.assessor import waukesha as WAU
+from comping.assessor import assessordata as AD
+
+BROKEN_HILL = {"TaxKey": "WAKC0975192", "AddressFull": "2528 BROKEN HILL CT",
+               "StreetNumber": "2528", "PrefixDir": None, "RoadName": "BROKEN HILL",
+               "PROPCLASS": "Residential", "STYLE_DESC": "Ranch", "STORY_HEIGHT": "1.0",
+               "YEAR_BUILT": 1982, "FIRST_FLOOR": 1112, "SECOND_FLOOR": 0, "thirdFloor": 0,
+               "HALF": 0, "ATTICArea": 0, "MAIN_LV_AREA": 2584, "FN_BSMT_LV_L": 1472,
+               "FN_BSMT_RC_L": "0", "NUM_BEDROOMS": "3", "FULL_BATHS": "2", "HALF_BATHS": "1",
+               "ATT_GAR_SF": 484, "DetGarage": 0.0, "BSMT_GAR_CAP": 0.0, "SLH_PRICE": 338000,
+               "SLH_SALE_DATE": 1695859200000, "Sales_Valid": "Valid",
+               "SALE_TYPE": "Land and Building", "TOTAL_ACRES": 0.32,
+               "OwnerName1": "JANE Q PUBLIC", "OwnerAddress1": "1 SECRET LN"}
+
+
+def test_waukesha_record_and_lookup(tmp_path):
+    r = WAU.record_from(BROKEN_HILL)
+    assert (r["gla_sf"], r["bsmt_finished_sf"], r["beds"], r["baths_full"], r["baths_half"],
+            r["year_built"]) == (1112, 1472, 3, 2, 1, 1982)          # 2,584 total - 1,472 basement
+    assert r["garage_type"] == "attached" and r["garage_stalls_est"] == 2
+    assert r["sales"] == [{"date": "2023-09-28", "price": 338000.0, "validity": "valid",
+                           "conveyance": None, "document": None, "sale_type": "Land and Building"}]
+    assert r["single_family"] and not any("Owner" in k for k in r)
+    det = WAU.record_from({**BROKEN_HILL, "ATT_GAR_SF": 0, "DetGarage": 440.0,
+                           "Sales_Valid": "Not Valid", "STYLE_DESC": "Duplex"})
+    assert det["garage_type"] == "detached" and det["sales"][0]["validity"] == "invalid"
+    assert det["units"] == 2 and not det["single_family"]
+    assert WAU.norm_taxkey("WAKC 0975192") == "WAKC0975192" == WAU.norm_taxkey("0975192")
+    assert WAU.norm_taxkey("PWC 0897998") is None
+    fake = FakeLayer({"TaxKey = 'WAKC0975192'": [BROKEN_HILL],
+                      "StreetNumber = '2528' AND UPPER(RoadName) = 'BROKEN HILL'": [BROKEN_HILL]})
+    src = WAU.WaukeshaSource(tmp_path, log=lambda m: None, fetch=fake, pause=(0, 0))
+    assert src.lookup("WAKC0975192")["matched_by"] == "parcel"
+    assert src.lookup(None, "2528 Broken Hill Ct, Waukesha, WI")["matched_by"] == "address"
+    assert "JANE" not in "".join(p.read_text() for p in (tmp_path / "assessor" / "waukesha").iterdir())
+    assert src.lookup(None, "N27W27000 Woodland Dr") is None          # grid numbers: no query
+    assert len(fake.calls) == 2
+
+
+# ------------------------------------------------------ assessordata (no network)
+
+AD_RESULTS = """<html>AssessorData<table>
+<tr><td>Property Address:</td><td>866 Steven St<br/>City of Sun Prairie, WI</td>
+<td>Tax Key Number:</td><td>0811-062-0374-6</td><td><a href="/Assessment?id=111&amp;p=1">View Detail</a></td></tr>
+<tr><td>Property Address:</td><td>867 Steven St<br/>City of Sun Prairie, WI</td>
+<td>Tax Key Number:</td><td>0811-062-1627-8</td><td><a href="/Assessment?id=222&amp;p=1">View Detail</a></td></tr>
+</table></html>"""
+AD_DETAIL = """<html>Welcome AssessorData<td>Tax Key Number:</td><td>0811-062-0374-6</td>
+<td>Property address:</td><td>866 Steven St<br>City of Sun Prairie, WI</td>
+<td>Acres (county records):</td><td>0</td><td>Building 1 description:</td>
+<td>1 story alum/vinyl ranch</td><td>Size:</td><td>1,232 sq feet</td><td>Year built:</td>
+<td>1977</td><td>Date of last building permit:</td><td>8/8/2023</td>
+<td>Assessment year:</td><td>2026</td></html>"""
+
+
+def test_assessordata_lookup(tmp_path):
+    calls = []
+
+    def fetch(url, form=None):
+        calls.append((url, form))
+        return 200, (AD_RESULTS if form else AD_DETAIL)
+
+    src = AD.AssessorDataSource(tmp_path, log=lambda m: None, fetch=fetch, pause=(0, 0))
+    r = src.lookup(None, "866 Steven St, Sun Prairie, WI", city="Sun Prairie")
+    assert (r["gla_sf"], r["year_built"], r["stories"]) == (1232, 1977, 1.0)
+    assert r["beds"] is None and r["bsmt_finished_sf"] is None and r["garage_type"] is None
+    assert r["permits"] == [{"date": "2023-08-08", "details": "building permit (type not given)"}]
+    assert calls[0][1]["County"] == "Dane" and calls[1][0].endswith("Assessment?id=111&p=1")
+    again = src.lookup(None, "866 Steven St", city="Sun Prairie")
+    assert again["gla_sf"] == 1232 and len(calls) == 2                # cached
+    assert src.lookup(None, "866 Steven St", city="Racine") is None   # city not covered
+    assert AD.parse_results(AD_RESULTS)[1]["tax_key"] == "0811-062-1627-8"
+
+
+def test_assessordata_block_stops(tmp_path):
+    src = AD.AssessorDataSource(tmp_path, log=lambda m: None,
+                                fetch=lambda u, f=None: (403, "Access denied"), pause=(0, 0))
+    with pytest.raises(AssessorBlocked):
+        src.lookup(None, "866 Steven St", city="Sun Prairie")
+
+
+def test_grid_addresses():
+    assert parse_street("W239 N3194 Pewaukee Rd")["num"] == "W239N3194"
+    assert parse_street("N27W27000 Woodland Dr")["name"] == "WOODLAND"
+
+
+def test_accurate_kind_and_town_parcel_only(cap, tmp_path):
+    from comping.assessor.accurate import kind_of, saved_kinds
+    assert kind_of("Delavan, Town of") == "Town" and kind_of("Elkhorn, City of") == "City"
+    k = saved_kinds()
+    assert k["Delavan"] == "Town" and k["Elkhorn"] == "City" and k["Sheboygan Falls"] == "Town"
+    cap = _set_city(copy.deepcopy(cap), "Delavan")
+
+    class Acc:
+        calls = []
+
+        def municipality_kind(self, m):
+            return "Town"
+
+        def lookup(self, muni, parcel, address="", parcel_only=False):
+            self.calls.append((muni, parcel_only))
+            return None
+
+    acc = Acc()
+    gather(cap, "1000", tmp_path, log=lambda m: None, client=acc)
+    assert acc.calls and all(po for _, po in acc.calls)              # towns: parcel match only

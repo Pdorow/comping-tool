@@ -301,11 +301,16 @@ Public assessor records fill the facts PropStream leaves blank or gets wrong
 (size, finished basement, garage, baths, sale validity). Coverage and gaps:
 `docs/sources.md`.
 
-- `gather.source_for(city, municipality=None)` picks the source from each
-  property's postal city: Accurate Appraisal towns (`MUNICIPALITY_BY_CITY`,
-  e.g. Elkhorn) -> `accurate.py`; Milwaukee -> `milwaukee.py`; Madison ->
-  `madison.py`; anything else -> no source, PropStream facts alone.
-  `--municipality` forces an Accurate municipality for every property.
+- `gather.source_for(city, municipality=None, names=None)` picks the source
+  from each property's postal city: Milwaukee -> `milwaukee.py`; Madison ->
+  `madison.py`; Waukesha -> `waukesha.py`; Sun Prairie, Sheboygan, Pewaukee ->
+  `assessordata.py` (size and year built only); a name on the Accurate
+  portal's own municipality list (`accurate.municipality_names`, plus
+  `POSTAL_ALIASES` for village/town pairs) -> `accurate.py`, tried in order;
+  anything else -> no source, PropStream facts alone. Accurate Towns
+  (`AccurateClient.municipality_kind`, read from one record and saved) are
+  matched by parcel number only. `--municipality` forces an Accurate
+  municipality for every property.
 - Every source returns the same record shape (`gla_sf` above grade,
   `bsmt_finished_sf`, `beds`, `baths_full`, `baths_half`, `year_built`,
   `garage_type`, `garage_stalls_est`, `acres`, `units`, `land_use`, `style`,

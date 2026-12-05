@@ -327,7 +327,7 @@ class MilwaukeeSource:
                             and (self._by_key[x].get("LAND_USE") or "").startswith("88")] or keys
                 if len(keys) > 1:      # the house number itself, not inside a range
                     keys = [x for x in keys
-                            if _i(self._by_key[x].get("HOUSE_NR_LO")) == int(st["num"])] or keys
+                            if str(_i(self._by_key[x].get("HOUSE_NR_LO"))) == st["num"]] or keys
                 if len(keys) == 1:
                     k = keys[0]
                 elif len(keys) > 1:

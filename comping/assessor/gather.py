@@ -13,29 +13,55 @@ from typing import Callable, Optional
 
 from comping.propstream import mapper
 
-# PropStream postal city -> assessor source. Accurate Appraisal towns map to
-# their portal municipality (most Walworth "Elkhorn" addresses with a 'Y' tax
-# key are the City of Elkhorn). Milwaukee and Madison use the cities' own
-# public data. A postal city can include parcels of a neighbouring town; those
-# simply are not found and keep PropStream facts.
-MUNICIPALITY_BY_CITY = {"elkhorn": "Elkhorn"}
-CITY_SOURCES = {"milwaukee": "milwaukee", "madison": "madison"}
+# PropStream postal city -> assessor source. Accurate Appraisal: a postal city
+# whose name is a municipality on the portal's own list
+# (accurate.municipality_names) uses it; POSTAL_ALIASES covers names the portal
+# spells differently or splits into village and town (tried in order until a
+# record is found). Milwaukee and Madison use the cities' own public data. A
+# postal city can include parcels of a neighbouring town; those simply are not
+# found and keep PropStream facts.
+POSTAL_ALIASES = {"walworth": ["Walworth Village", "Walworth Town"],
+                  "burlington": ["Burlington", "Burlington Town"],
+                  "deerfield": ["Deerfield Village", "Deerfield"],
+                  "oregon": ["Oregon Village", "Oregon"],
+                  "cross plains": ["Cross Plains Village"]}
+MUNICIPALITY_BY_CITY = {"elkhorn": "Elkhorn"}      # kept for callers; the portal list covers it
+CITY_SOURCES = {"milwaukee": "milwaukee", "madison": "madison", "waukesha": "waukesha",
+                # thin fallback: size and year built only
+                "sun prairie": "assessordata", "pewaukee": "assessordata",
+                "sheboygan": "assessordata"}
 SOURCE_LABELS = {"accurate": "Accurate Appraisal portal",
                  "milwaukee": "City of Milwaukee MPROP + sales data (CC-BY)",
-                 "madison": "City of Madison parcel layer"}
+                 "madison": "City of Madison parcel layer",
+                 "waukesha": "City of Waukesha Parcel Inquiry map",
+                 "assessordata": "assessordata.org (size and year built only)"}
 
 
-def source_for(city: Optional[str], municipality: Optional[str] = None) -> Optional[tuple]:
-    """(source name, Accurate municipality or None) for a postal city, or None
-    when no public assessor source is wired for it (PropStream facts alone)."""
-    if municipality:
-        return ("accurate", municipality)
+def accurate_municipalities(city: Optional[str], names: list[str]) -> list[str]:
+    """Portal municipalities to try for a postal city, in order ([] = none)."""
     c = (city or "").strip().lower()
-    if c in MUNICIPALITY_BY_CITY:
-        return ("accurate", MUNICIPALITY_BY_CITY[c])
+    have = {n.lower(): n for n in names}
+    if c in POSTAL_ALIASES:
+        return [have[x.lower()] for x in POSTAL_ALIASES[c] if x.lower() in have]
+    if c in MUNICIPALITY_BY_CITY and MUNICIPALITY_BY_CITY[c].lower() in have:
+        return [have[MUNICIPALITY_BY_CITY[c].lower()]]
+    return [have[c]] if c in have else []
+
+
+def source_for(city: Optional[str], municipality: Optional[str] = None,
+               names: Optional[list] = None) -> Optional[tuple]:
+    """(source name, [Accurate municipalities] or None) for a postal city, or
+    None when no public assessor source is wired for it (PropStream facts alone)."""
+    if municipality:
+        return ("accurate", [municipality])
+    c = (city or "").strip().lower()
     if c in CITY_SOURCES:
         return (CITY_SOURCES[c], None)
-    return None
+    if names is None:
+        from comping.assessor.accurate import municipality_names
+        names = municipality_names()
+    munis = accurate_municipalities(c, names)
+    return ("accurate", munis) if munis else None
 
 
 def targets(capture: dict, subject_id: str) -> list[dict]:
@@ -80,6 +106,12 @@ def _open(name: str, data_dir: Path, log):
     if name == "madison":
         from comping.assessor.madison import MadisonSource
         return MadisonSource(data_dir, log=log)
+    if name == "assessordata":
+        from comping.assessor.assessordata import AssessorDataSource
+        return AssessorDataSource(data_dir, log=log)
+    if name == "waukesha":
+        from comping.assessor.waukesha import WaukeshaSource
+        return WaukeshaSource(data_dir, log=log)
     raise ValueError(name)
 
 
@@ -90,6 +122,8 @@ def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optiona
     source is chosen from its postal city (source_for). Stops at the first
     AssessorBlocked (raised). client: an Accurate client (tests); clients:
     {source name: client}."""
+    from comping.assessor.accurate import municipality_names
+    names = municipality_names(data_dir)
     tg = targets(capture, subject_id)
     recs: dict = {}
     given = dict(clients or {})
@@ -106,15 +140,29 @@ def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optiona
 
     try:
         for i, t in enumerate(tg, 1):
-            src = source_for(t["city"], municipality)
+            src = source_for(t["city"], municipality, names)
             if not src:
                 log(f"assessor: no public assessor source for {t['city']!r}; "
                     f"{t['pid']} keeps PropStream facts")
                 continue
             name, muni = src
             c = get(name)
-            rec = c.lookup(muni, t["parcel"], t["address"]) if name == "accurate" \
-                else c.lookup(t["parcel"], t["address"])
+            if name == "accurate":
+                rec = None
+                for m in muni:                       # village, then town ...
+                    # a Town's parcels carry a nearby city's postal name: match
+                    # them by parcel number only, never by street address
+                    kind = c.municipality_kind(m) if hasattr(c, "municipality_kind") else None
+                    if kind == "Town" and not t["parcel"]:
+                        continue
+                    rec = c.lookup(m, t["parcel"], t["address"], parcel_only=True) \
+                        if kind == "Town" else c.lookup(m, t["parcel"], t["address"])
+                    if rec is not None:
+                        break
+            elif name == "assessordata":
+                rec = c.lookup(t["parcel"], t["address"], city=t["city"])
+            else:
+                rec = c.lookup(t["parcel"], t["address"])
             recs[t["pid"]] = rec if rec is not None else {"found": False}
             if rec is not None:
                 rec.setdefault("source_name", name)
@@ -127,12 +175,13 @@ def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optiona
 
 
 def coverage(capture: dict, subject_id: str, recs: dict,
-             municipality: Optional[str] = None) -> dict:
+             municipality: Optional[str] = None, data_dir: Optional[Path] = None) -> dict:
     """What the memo says about where property facts came from."""
+    from comping.assessor.accurate import municipality_names
     tg = targets(capture, subject_id)
     subj = next((t for t in tg if t["pid"] == str(subject_id)), None)
     city = (subj or {}).get("city") or ""
-    src = source_for(city, municipality)
+    src = source_for(city, municipality, municipality_names(data_dir))
     found = {}
     for r in recs.values():
         if r.get("found"):
@@ -185,7 +234,7 @@ def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Pat
     deal = mapper.build_deal(cap, subject_property_id=sid, purpose=purpose, premise=premise,
                              effective_date=eff, photo_dir=str(photo_dir) if photo_dir.exists() else None,
                              extra=extra, assessor=recs)
-    deal["fact_sources"] = coverage(cap, sid, recs, municipality)
+    deal["fact_sources"] = coverage(cap, sid, recs, municipality, data_dir)
     (out / "deal.json").write_text(json.dumps(deal, indent=1, default=str))
     found = sum(1 for r in recs.values() if r.get("found"))
     log(f"assessor records: {found} of {len(recs)} properties found. "

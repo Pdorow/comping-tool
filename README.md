@@ -39,8 +39,10 @@ comping run deals/437-patricia-st/deal.json
 ```
 
 `rebuild` picks the assessor source from each property's city: Accurate
-Appraisal towns (Elkhorn ...), the City of Milwaukee's open data, or the City of
-Madison's parcel layer. Elsewhere the deal keeps PropStream facts alone and the
+Appraisal municipalities (Elkhorn, Whitewater, Monona, Cudahy ...), the City of
+Milwaukee's open data, the City of Madison's parcel layer, the City of
+Waukesha's Parcel Inquiry map, or assessordata.org (size and year built only)
+for Sun Prairie, Sheboygan and Pewaukee. Elsewhere the deal keeps PropStream facts alone and the
 memo says so. Coverage, field caveats and gaps: `docs/sources.md`.
 
 ## Rates

@@ -22,3 +22,6 @@ include = ["comping*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+comping = ["assessor/accurate_municipalities.json"]

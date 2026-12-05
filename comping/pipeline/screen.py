@@ -19,6 +19,7 @@ FALLBACK_STATUSES = {"listing_text", "assessor_prior"}   # no-photo condition ra
 GLA_BAND = 0.25          # R5
 SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
 REJECT_AGE_MONTHS = 24   # older -> rejected
+MIN_SAME_ATTACHMENT = 3  # fewer same-type comps: different-type comps stay eligible
 DATA_LINES = [("gla_sf", "gla"), ("baths_full", "bath_full"), ("baths_half", "bath_half"),
               ("bsmt_finished_sf", "bsmt_finish"), ("garage_stalls", "garage_stall")]
 
@@ -54,6 +55,11 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     # R18
     if not has_source_id(comp):
         return "rejected", "R18 no source id"
+    # attachment: a condo is not comparable to a fee-simple house
+    sa = subject.valued_characteristics(premise).attachment
+    ca = comp.characteristics.attachment
+    if ca == "condo" and sa != "condo":
+        return "rejected", f"condominium; the subject is {sa or 'not a condo'}"
     # R2
     why = _r2(comp)
     if why:
@@ -136,5 +142,22 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
 
 def screen(candidates: list[Comp], subject: Subject, premise: str,
            effective_date: date) -> list[tuple[Comp, str, Optional[str]]]:
-    """Apply the screening rules in order (SPEC 4). See module docstring."""
-    return [(c, *screen_one(c, subject, premise, effective_date)) for c in candidates]
+    """Apply the screening rules in order (SPEC 4). See module docstring.
+
+    Attachment (after the per-comp rules): when the subject is zero lot line
+    or detached and at least MIN_SAME_ATTACHMENT eligible comps share its type,
+    eligible comps of the other type become support only. With fewer, they stay
+    eligible; the grid adjusts them only with a measured attached rate and
+    otherwise leaves the difference unadjusted (flagged, grade capped)."""
+    from comping.pipeline.rank import attachment_mismatch
+    out = [(c, *screen_one(c, subject, premise, effective_date)) for c in candidates]
+    sa = subject.valued_characteristics(premise).attachment
+    if sa not in ("detached", "zero_lot_line"):
+        return out
+    same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
+    if same < MIN_SAME_ATTACHMENT:
+        return out
+    return [(c, "support_only", f"attachment {c.characteristics.attachment} differs from the "
+             f"subject's {sa} ({same} eligible {sa} comps)")
+            if s == "used" and attachment_mismatch(c, subject, premise) else (c, s, r)
+            for c, s, r in out]

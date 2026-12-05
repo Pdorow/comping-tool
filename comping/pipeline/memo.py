@@ -180,6 +180,10 @@ def build_memo(out: dict) -> str:
     fs = out.get("fact_sources") or {}
     if fs.get("note"):
         L.append(f"- Property facts: {_safe(fs['note'])}")
+    sa = out.get("subject_attachment") or {}
+    if sa.get("type"):
+        L.append(f"- Attachment: {_safe(sa['type'])}"
+                 + (f" ({_safe(sa['source'])})" if sa.get("source") else ""))
     L.append("")
 
     if out.get("escalation_reasons"):

@@ -269,18 +269,25 @@ def should_time_adjust(rate_pct_per_month: float, max_months: float) -> bool:
 # condition is coded as the C index (1 = C1 best ... 6 = C6 worst), so a worse
 # condition lowers the price: expected sign -1. Its percent effect is reported as
 # the gain for ONE step better (exp(-b) - 1).
-FEATURE_LINES = ("gla", "bath_full", "bath_half", "garage_stall", "bsmt_finish", "condition")
+# attached is a 0/1 indicator: 1 = zero lot line (twin home, half duplex), 0 =
+# detached; condo and unknown rows are left out of it. It has no sign rule (the
+# market decides which way it goes) and is reported as the zero-lot-line
+# difference against detached.
+FEATURE_LINES = ("gla", "bath_full", "bath_half", "garage_stall", "bsmt_finish", "condition",
+                 "attached")
 _FEATURE_FIELD = {"gla": "gla_sf", "bath_full": "baths_full", "bath_half": "baths_half",
                   "garage_stall": "garage_stalls", "bsmt_finish": "bsmt_finished_sf",
-                  "condition": "condition"}
+                  "condition": "condition", "attached": "attachment"}
 _FEATURE_SIGN = {"gla": 1, "bath_full": 1, "bath_half": 1, "garage_stall": 1,
                  "bsmt_finish": 1, "condition": -1}
 _FEATURE_UNIT = {"gla": "usd_per_sf", "bath_full": "usd", "bath_half": "usd",
-                 "garage_stall": "usd", "bsmt_finish": "usd_per_sf", "condition": "usd"}
+                 "garage_stall": "usd", "bsmt_finish": "usd_per_sf", "condition": "usd",
+                 "attached": "usd"}
 _PCT_UNIT = {"gla": "% per sf at the level GLA (elasticity / GLA)",
              "bath_full": "% per full bath", "bath_half": "% per half bath",
              "garage_stall": "% per stall", "bsmt_finish": "% per finished sf",
-             "condition": "% per condition step (one step better)"}
+             "condition": "% per condition step (one step better)",
+             "attached": "% for zero lot line vs detached"}
 # Extra controls used when present (no rate line is produced for them, no sign rule).
 _EXTRA_CONTROLS = {"lot_acres": "ln_lot", "year_built": "year_built"}
 
@@ -293,6 +300,8 @@ def _feature_value(s: dict, line: str) -> Optional[float]:
     v = s.get(_FEATURE_FIELD[line])
     if line == "condition":
         return float(CONDITIONS.index(v) + 1) if v in CONDITIONS else None
+    if line == "attached":
+        return {"zero_lot_line": 1.0, "detached": 0.0}.get(v)
     f = _num(v)
     if line == "gla":
         return math.log(f) if f is not None and f > 0 else None
@@ -494,6 +503,9 @@ def _trim_pass(rows: list, regs: list, val) -> dict:
 # condition are stable from a few dozen sales; bath, garage and basement lines
 # need about 80; the half-bath line needs about 150.
 LINE_MIN_N = {"bath_full": 80, "garage_stall": 80, "bsmt_finish": 80, "bath_half": 150}
+# An indicator measured on a handful of sales is one or two residuals, not a
+# market difference: the attached line needs this many sales on each side.
+MIN_GROUP_N = {"attached": 5}
 
 
 def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month: float = 0.0,
@@ -547,6 +559,7 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
     # regressors present on >= 80% of rows and varying
     candidates = [ln for ln in FEATURE_LINES] + list(_EXTRA_CONTROLS)
     regs: list[str] = []
+    diagnostic: list[str] = []
     for c in candidates:
         vals = [(_feature_value(s, c) if c in _FEATURE_FIELD else _extra_value(s, c))
                 for _, _, s in rows]
@@ -561,6 +574,17 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
             if c in lines:
                 lines[c]["reason"] = "not in the model: does not vary in the area sales"
             continue
+        if c in MIN_GROUP_N:
+            ones = sum(1 for v in known if v == 1.0)
+            if min(ones, len(known) - ones) < MIN_GROUP_N[c]:
+                # Too few on one side to measure; kept out of the main model so a
+                # handful of sales cannot move the other lines (or the trim).
+                # A side fit below reports what it would show.
+                lines[c]["n_group"] = {"with": ones, "without": len(known) - ones}
+                lines[c]["reason"] = (f"only {min(ones, len(known) - ones)} sales on one side "
+                                      f"(< {MIN_GROUP_N[c]}): not in the main model")
+                diagnostic.append(c)
+                continue
         regs.append(c)
     if "gla" not in regs:
         res["note"] = "GLA cannot enter the model"
@@ -633,7 +657,7 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
         b, sb = float(beta[1 + i]), float(se[1 + i])
         sb = sb if math.isfinite(sb) and sb > 0 else None
         # t is oriented to the percent effect: positive = the expected direction
-        t = (_FEATURE_SIGN[c] * b / sb) if sb else None
+        t = (_FEATURE_SIGN.get(c, 1) * b / sb) if sb else None
         L.update(in_model=gla_ok, coef=b, coef_se=sb, t_stat=t, n=n)
         vals = sorted({val(s, c) for _, _, s in used})
         if c == "gla":
@@ -665,11 +689,37 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
         line_min = max(min_n, LINE_MIN_N.get(c, 0))
         if n < line_min:
             why.append(f"n={n} < min_n={line_min}")
+        if c in MIN_GROUP_N:
+            ones = sum(1 for _, _, s in used if val(s, c) == 1.0)
+            L["n_group"] = {"with": ones, "without": n - ones}
+            if min(ones, n - ones) < MIN_GROUP_N[c]:
+                why.append(f"only {min(ones, n - ones)} sales on one side "
+                           f"(< {MIN_GROUP_N[c]})")
         if c == "gla" and L["value_usd"] >= med_ppsf:
             why.append(f"guardrail: marginal {L['value_usd']:.2f} $/sf is not below the median "
                        f"{med_ppsf:.2f} $/sf (KB 8.9 step 9)")
         L["usable"] = not why
         L["reason"] = "; ".join(why)
+
+    # side fits for lines kept out of the main model (too few on one side):
+    # same rows and regressors plus the line, reported for information only
+    for c in diagnostic:
+        L = lines[c]
+        rows_c = [(p, g, s) for p, g, s in used if val(s, c) is not None]
+        rc = regs + [c]
+        if len(rows_c) <= len(rc) + 2 or gla_wrong:
+            continue
+        Xc = np.column_stack([np.ones(len(rows_c))] + [np.asarray([val(s, x) for _, _, s in rows_c])
+                                                       for x in rc])
+        bc, sc_, _ = _ols(Xc, np.asarray([math.log(p) for p, _, _ in rows_c]))
+        b, sb = float(bc[-1]), float(sc_[-1])
+        sb = sb if math.isfinite(sb) and sb > 0 else None
+        e = math.exp(b)
+        L.update(coef=b, coef_se=sb, t_stat=(b / sb) if sb else None, n=len(rows_c),
+                 pct=(e - 1.0) * 100.0, pct_se=(e * sb * 100.0) if sb else None,
+                 value_usd=(e - 1.0) * level, diagnostic=True)
+        L["reason"] += (f"; side fit {L['pct']:+.1f}%, t={L['t_stat']:.2f}, n={len(rows_c)}"
+                        if L["t_stat"] is not None else "")
 
     # second method: grouped data (independent of the regression)
     for c in FEATURE_LINES:

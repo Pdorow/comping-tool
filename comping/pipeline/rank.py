@@ -10,6 +10,8 @@ comp ranked where it did:
 - distance: <= 0.5 mi +2, <= 1 mi +1, <= 2 mi 0, farther -1, unknown 0
 - verification: +0.5 each for known concessions, a stated (not estimated)
   contract date, and a non-empty verification log
+- attachment (zero lot line vs detached) different from the subject's: -3,
+  and rank() sorts every same-type comp ahead of every different-type comp
 """
 from __future__ import annotations
 
@@ -19,6 +21,14 @@ from comping.compute import bracketing, effective_contract_date, months_between
 from comping.models import CONDITIONS, Comp, Subject
 
 GLA_SAME_BAND = 0.05
+KNOWN_ATTACHMENT = ("detached", "zero_lot_line")
+
+
+def attachment_mismatch(comp: Comp, subject: Subject, premise: str) -> bool:
+    """True when both attachment types are known (detached / zero lot line) and differ."""
+    sa = subject.valued_characteristics(premise).attachment
+    ca = comp.characteristics.attachment
+    return sa in KNOWN_ATTACHMENT and ca in KNOWN_ATTACHMENT and sa != ca
 
 
 def score_comp(comp: Comp, subject: Subject, premise: str,
@@ -42,6 +52,7 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
         if sv is not None and cv is not None and sv != cv:
             diff += 1
     parts["differing_features"] = -float(diff)
+    parts["attachment"] = -3.0 if attachment_mismatch(comp, subject, premise) else 0.0
     if unadjusted:     # provisional: a difference that will not be adjusted costs one more
         attr_of = {"bath_full": "baths_full", "bath_half": "baths_half",
                    "bsmt_finish": "bsmt_finished_sf", "garage_stall": "garage_stalls"}
@@ -94,9 +105,11 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
 
 def rank(comps: list[Comp], subject: Subject, premise: str,
          effective_date: date, unadjusted: frozenset = frozenset()) -> list[tuple[Comp, float]]:
-    """Comps sorted best first (score desc, then comp_id for a stable order)."""
+    """Comps sorted best first: same attachment type as the subject first, then
+    score desc, then comp_id for a stable order."""
     scored = [(c, score_comp(c, subject, premise, effective_date, unadjusted)[0]) for c in comps]
-    return sorted(scored, key=lambda t: (-t[1], t[0].comp_id))
+    return sorted(scored, key=lambda t: (attachment_mismatch(t[0], subject, premise),
+                                         -t[1], t[0].comp_id))
 
 
 def select_used(ranked: list[tuple[Comp, float]], subject: Subject, premise: str, *,

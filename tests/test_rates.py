@@ -210,6 +210,8 @@ def test_feature_rates_recover_multiplicative_truth():
     assert L["bsmt_finish"]["pct"] == pytest.approx(MULT_TRUE["bsmt_finish"], abs=0.003)
     assert L["condition"]["pct"] == pytest.approx(MULT_TRUE["condition"], abs=1.0)
     for ln, v in L.items():
+        if ln == "attached":          # no attachment in this sample
+            continue
         assert v["usable"], (ln, v["reason"])
         assert v["n"] == res["n"] and v["t_stat"] >= 2 and v["pct_se"] > 0
         assert v["check"]["available"], ln
@@ -253,6 +255,8 @@ def test_feature_rates_thin_sample_not_usable():
     _, res = _fr(n=25, seed=8)
     assert res["n"] == 25
     for ln, v in res["lines"].items():
+        if ln == "attached":
+            continue
         assert v["usable"] is False
         assert "min_n=" in v["reason"] or "wrong sign" in v["reason"], (ln, v["reason"])
 

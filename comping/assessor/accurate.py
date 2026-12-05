@@ -283,7 +283,9 @@ def parse_record(text: str) -> dict:
     # finished basement 1,116 -> total 2,232; rec room 850 -> total 1,556.
     above = (total - (fin_b or 0)) if total else (_num(first("First Story")) or 0)
     muni = first("Municipality")
+    nb = re.search(r"Neighborhood:[ \t\xa0]*([^\n]+)", text)
     return {
+        "neighborhood": (nb.group(1).strip() or None) if nb else None,
         "parcel": first("Parcel Number"),
         "address": first("Physical Address"),
         "municipality": muni,

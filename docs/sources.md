@@ -46,6 +46,22 @@ Live checks 2026-12-05 (two addresses each): Cudahy 6004 and 6000 S Packard Ave
 basement finish under a 1,164 sf first story, a card oddity worth checking);
 Monona 5500 Monona Pass (1,461 sf, 3 bed, 1.5 bath, attached).
 
+### Attachment type (zero lot line, condo, detached)
+
+No source has an attachment field, so `comping/attachment.py` reads it from
+several signals and records which one decided (in the comp's verification log,
+the area sale's `attachment_source`, and `subject_fact_sources`):
+condo land use / condo subdivision / unit number -> condo; listing text
+("zero lot line", "twin home", "half duplex", "side by side" next to duplex /
+ranch / unit) -> zero lot line; an assessor neighbourhood named "Condo" on a
+parcel PropStream calls single family (Elkhorn: "34 Rendon Condo", "33 Nichols
+Condo") -> zero lot line; a split lot (PT LOT, 1/2 LOT, "Portion of a lot", a
+parcel number ending in a letter) under 7,500 sf built 1970 or later -> zero
+lot line (weak). Otherwise single family -> detached. Accurate cards give the
+neighbourhood; the other sources rarely help. Some Wisconsin twin homes are
+platted as condominiums; those stay condos (rejected) unless the user says
+otherwise in extra.yaml.
+
 ### Field caveats
 
 Milwaukee

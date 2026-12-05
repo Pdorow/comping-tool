@@ -123,7 +123,8 @@ def _fmt(x: float) -> str:
 
 def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
               rates: RateTable, *, time_series: Optional[dict] = None,
-              months_override: Optional[float] = None) -> GridRow:
+              months_override: Optional[float] = None,
+              skip_lines: Optional[set] = None) -> GridRow:
     """Build one comp's adjustment row (KB 7.1, 7.3, 7.5, 13.4).
 
     Raises ValueError for a comp with no source id (R18), a non-positive sale
@@ -131,6 +132,10 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
     rate that does not exist are listed in ``row.missing_rates`` (never silently
     zero); lines whose comp or subject value is unknown are listed as
     ``data:<line>``.
+
+    skip_lines (provisional runs only): property lines with no usable rate that
+    are left unadjusted on purpose; a difference on one is listed in
+    ``row.unadjusted`` instead of ``missing_rates``.
     """
     if not _has_source_id(comp):
         raise ValueError(f"comp {comp.comp_id!r} has no source id; it cannot enter a grid (R18)")
@@ -140,6 +145,8 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
     price = float(comp.sale_price)
     lines: list[GridLine] = []
     missing: list[str] = []
+    unadjusted: list[str] = []
+    skip = set(skip_lines or ())
 
     def add(line: str, amount: float, note: str = "", rate_line: Optional[str] = None) -> None:
         amount = clean(amount)
@@ -264,6 +271,9 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
         if d == 0 or abs(d) <= threshold:
             return
         r = _rate(rates, rate_line)
+        if r is None and line in skip:
+            unadjusted.append(f"{line} {d:+g} {unit_label} (no usable rate; not adjusted)")
+            return
         if r is None:
             miss(line)
             return
@@ -294,6 +304,7 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
         lines_adjusted=sum(1 for gl in lines if gl.amount != 0),
         missing_rates=missing,
         months=months,
+        unadjusted=unadjusted,
     )
 
 

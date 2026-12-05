@@ -251,6 +251,10 @@ def parse_record(text: str) -> dict:
                       "conveyance": conv[j] if j < len(conv) else None,
                       "sale_type": stype[j] if j < len(stype) else None})
 
+    pdates, pdet = all_vals("Date of Permit"), all_vals("Details of Permit")
+    permits = [{"date": _date(d), "details": pdet[j] if j < len(pdet) else None}
+               for j, d in enumerate(pdates) if _date(d)]
+
     yb = first("Year Built")
     yb_m = re.search(r"(\d{4})\s*$", yb or "")
     total = _num(first("Total Living Area"))
@@ -294,6 +298,7 @@ def parse_record(text: str) -> dict:
         "acres": _num(first("Acreage")),
         "assessed_total": _num(first("Total Assessed Value")),
         "sales": sales,
+        "permits": permits,
     }
 
 
@@ -308,17 +313,26 @@ def classify_page(status: Optional[int], text: str) -> str:
     return "unknown"
 
 
-def sale_for(record: Optional[dict], sale_date, days: int = 45) -> Optional[dict]:
-    """The assessor sale closest to `sale_date` within `days`, else None."""
+def sale_for(record: Optional[dict], sale_date, days: int = 45,
+             price: Optional[float] = None) -> Optional[dict]:
+    """The assessor sale that is this sale: within `days` of `sale_date`; one
+    whose price is within 2% of `price` wins; $0 instruments (terminations of
+    a decedent's interest, corrections ...) are not sales and are used only
+    when nothing else is in the window; then the closest date."""
     if not record or not sale_date:
         return None
     d0 = sale_date if isinstance(sale_date, date) else date.fromisoformat(str(sale_date)[:10])
-    best, gap = None, None
-    for s in record.get("sales") or []:
-        g = abs((date.fromisoformat(s["date"]) - d0).days)
-        if g <= days and (gap is None or g < gap):
-            best, gap = s, g
-    return best
+    near = [(abs((date.fromisoformat(s["date"]) - d0).days), s)
+            for s in record.get("sales") or []]
+    near = [(g, s) for g, s in near if g <= days]
+    if not near:
+        return None
+    if price:
+        same = [(g, s) for g, s in near if s.get("price") and abs(s["price"] - price) <= 0.02 * price]
+        if same:
+            return min(same, key=lambda t: t[0])[1]
+    priced = [(g, s) for g, s in near if s.get("price")]
+    return min(priced or near, key=lambda t: t[0])[1]
 
 
 # ------------------------------------------------------------------ cache

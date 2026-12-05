@@ -15,6 +15,7 @@ from comping.compute import effective_contract_date, months_between
 from comping.models import CONDITIONS, Comp, Subject
 
 DISTRESSED = {"reo", "short_sale", "estate"}
+FALLBACK_STATUSES = {"listing_text", "assessor_prior"}   # no-photo condition ratings
 GLA_BAND = 0.25          # R5
 SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
 REJECT_AGE_MONTHS = 24   # older -> rejected
@@ -88,8 +89,14 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
         if premise == "arv":
             return "rejected", "no condition rating at sale: cannot be an ARV comp (KB 14.9)"
         support.append("no condition rating at sale: support only for as-is (KB 14.9)")
-    # R23
-    if premise == "arv" and comp.condition_confidence in ("inferred_weak", "none"):
+    # condition from the no-photo fallback (comping.condition_fallback)
+    if comp.rating_status == "assessor_prior" and premise == "arv":
+        support.append("condition from the assessor prior only (no listing evidence): "
+                       "support only for ARV")
+    # R23 (a listing-text fallback rating is allowed through; the run is then
+    # PROVISIONAL, grade capped at C, until photo ratings replace it)
+    if (premise == "arv" and comp.condition_confidence in ("inferred_weak", "none")
+            and comp.rating_status not in FALLBACK_STATUSES):
         support.append(f"R23 condition evidence '{comp.condition_confidence}' is weaker than "
                        "inferred_strong")
     # age

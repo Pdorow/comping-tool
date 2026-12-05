@@ -1,0 +1,178 @@
+"""Condition at sale (C1-C6) without photos: a low-confidence fallback.
+
+Used only when a comp has no photo rating (photos down, none captured). It is
+rule-based and makes no API calls. Evidence, in order:
+
+1. the MLS listing description for that sale (keyword phrases: "fully
+   remodeled", "new kitchen", "needs work", "as-is", "handyman", ...), only if
+   the listing date is within a year before the sale (or 45 days after, for
+   date lag), so an old or later listing does not speak for this sale;
+2. assessor permits dated in the 3 years before the sale (remodel/kitchen/bath
+   permits count as remodel evidence; roof/furnace/etc. as upkeep);
+3. year built (age at sale);
+4. assessor kitchen/bath condition as a weak prior.
+
+Result source is "listing_text" when the listing gave evidence phrases, else
+"assessor_prior". Confidence is always "low". Every phrase used is returned in
+`evidence`, so a reviewer can see why. A rating from the prior alone is not
+enough to use a comp for ARV (the screen keeps it support-only).
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+from typing import Optional
+
+CONDITIONS = ["C1", "C2", "C3", "C4", "C5", "C6"]
+LISTING_BEFORE_DAYS = 365
+LISTING_AFTER_DAYS = 45
+PERMIT_YEARS = 3
+
+_P = lambda *xs: re.compile("|".join(xs), re.I)  # noqa: E731
+
+C5_NEG = _P(r"\bfixer\b", r"major repair", r"needs (a lot|major|extensive)", r"cash only",
+            r"\bnot fha\b", r"won'?t qualify", r"\bgut job\b", r"tear ?down",
+            r"contractor special", r"\bfire damage", r"structural (issue|damage)")
+C4_NEG = _P(r"needs (some )?(work|updating|updates|tlc)", r"\bas[- ]is\b", r"\btlc\b",
+            r"handyman", r"\binvestors?\b", r"estate sale", r"bring your (ideas|vision)",
+            r"make it your own", r"sweat equity", r"original (kitchen|bath|condition|cabinets)",
+            r"\bdated\b", r"(lots|tons|plenty|full) of potential", r"potential to make", r"cosmetic (work|updates) needed", r"priced to sell")
+FULL_REMODEL = _P(r"(completely|fully|totally|entirely|extensively|beautifully)\s+"
+                  r"(remodel|renovat|rehab|updat|restor)\w*",
+                  r"(complete|full|total|whole[- ]house)\s+(remodel|renovation|rehab|update)",
+                  r"top[- ]to[- ]bottom", r"\bgutted\b", r"like new", r"everything (is )?new",
+                  r"\ball new\b")
+NEW_BUILD = _P(r"new construction", r"brand[- ]new home", r"never (been )?lived in")
+KITCHEN = _P(r"(new|remodeled|renovated|updated|newer)\s+(\w+\s+){0,2}kitchen",
+             r"kitchen\s+(was\s+|has been\s+)?(remodeled|renovated|updated)",
+             r"\bquartz\b", r"\bgranite\b", r"new cabinet", r"newer counter")
+BATH = _P(r"(new|newly remodeled|remodeled|renovated|updated)\s+(\w+\s+){0,2}(bath|bathroom)s?\b",
+          r"bath(room)?s?\s+(was\s+|were\s+|have been\s+)?(remodeled|renovated|updated)")
+SURFACE = _P(r"new(er)?\s+(lvp|flooring|floors|carpet|appliances|paint|windows|siding)",
+             r"\blvp\b", r"fresh(ly)? paint", r"newly painted", r"stainless( steel)? appliances",
+             r"\bss appliances\b", r"modern updates", r"numerous updates", r"many updates",
+             r"newly finished")
+UPKEEP = _P(r"new(er)? (roof|furnace|water heater|hvac|a/?c|central air)",
+            r"roof (was )?(replaced|installed)")
+MAINTAINED = _P(r"well[- ](maintained|kept|cared)", r"beautifully (maintained|cared)",
+                r"meticulous", r"immaculate", r"pride of ownership", r"move[- ]in ready",
+                r"turn[- ]?key", r"cared[- ]for")
+MULTI_UNIT = _P(r"\bduplex\b", r"side[- ]by[- ]side", r"\btwo units\b", r"\b2 units\b",
+                r"upper and lower (unit|flat)s?", r"\btriplex\b", r"\bfourplex\b")
+REMODEL_PERMIT = _P(r"remodel", r"alteration", r"kitchen", r"bath", r"renovat", r"addition")
+
+
+def _d(v) -> Optional[date]:
+    if v is None:
+        return None
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _hits(rx: re.Pattern, text: str) -> list[str]:
+    return [m.group(0).strip() for m in rx.finditer(text or "")]
+
+
+def says_multi_unit(text: Optional[str]) -> Optional[str]:
+    """The phrase if the listing text describes a multi-unit building, else None."""
+    m = MULTI_UNIT.search(text or "")
+    return m.group(0) if m else None
+
+
+def listing_speaks_for_sale(listing_date, sale_date) -> bool:
+    ld, sd = _d(listing_date), _d(sale_date)
+    if ld is None or sd is None:
+        return False
+    return sd - timedelta(days=LISTING_BEFORE_DAYS) <= ld <= sd + timedelta(days=LISTING_AFTER_DAYS)
+
+
+def _shift(c: str, n: int) -> str:
+    i = min(max(CONDITIONS.index(c) + n, 0), len(CONDITIONS) - 1)
+    return CONDITIONS[i]
+
+
+def assessor_prior(sale_date, year_built: Optional[int], assessor: Optional[dict]) -> tuple[Optional[str], list[str]]:
+    """(rating, evidence) from age at sale and assessor kitchen/bath condition."""
+    ev: list[str] = []
+    sd = _d(sale_date)
+    if year_built is None or sd is None:
+        return None, ev
+    age = sd.year - int(year_built)
+    c = "C2" if age <= 5 else ("C3" if age <= 15 else "C4")
+    ev.append(f"age {age} at sale -> {c}")
+    a = assessor or {}
+    good = sum(1 for k in ("kitchen_condition", "bath_condition")
+               if re.search(r"good|excellent", str(a.get(k) or ""), re.I))
+    bad = sum(1 for k in ("kitchen_condition", "bath_condition")
+              if re.search(r"fair|poor|unsound", str(a.get(k) or ""), re.I))
+    if good == 2:
+        c = _shift(c, -1)
+        ev.append("assessor kitchen and bath Good or better: one step better")
+    elif bad:
+        c = _shift(c, +1)
+        ev.append("assessor kitchen/bath Fair or Poor: one step worse")
+    elif a.get("kitchen_condition"):
+        ev.append(f"assessor kitchen {a.get('kitchen_condition')}, bath "
+                  f"{a.get('bath_condition')} (no shift)")
+    return c, ev
+
+
+def rate_condition(text: Optional[str], *, listing_date=None, sale_date=None,
+                   year_built: Optional[int] = None,
+                   assessor: Optional[dict] = None) -> dict:
+    """Condition at sale from listing text, permits, age and the assessor prior.
+
+    Returns {condition, source, confidence, evidence, prior}. condition is None
+    only when nothing at all is known (no text evidence, no year built)."""
+    prior, prior_ev = assessor_prior(sale_date, year_built, assessor)
+    sd = _d(sale_date)
+    ev: list[str] = []
+    use_text = bool(text) and listing_speaks_for_sale(listing_date, sale_date)
+    if text and not use_text:
+        ev.append("listing text not used: listing date not within a year of the sale")
+    t = text if use_text else ""
+
+    c5, c4 = _hits(C5_NEG, t), _hits(C4_NEG, t)
+    full, new = _hits(FULL_REMODEL, t), _hits(NEW_BUILD, t)
+    kit, bath, surf = _hits(KITCHEN, t), _hits(BATH, t), _hits(SURFACE, t)
+    upk, kept = _hits(UPKEEP, t), _hits(MAINTAINED, t)
+
+    # permits in the 3 years before the sale
+    rp, up = [], []
+    for p in (assessor or {}).get("permits") or []:
+        pd = _d(p.get("date"))
+        if pd and sd and sd - timedelta(days=365 * PERMIT_YEARS) <= pd <= sd:
+            (rp if REMODEL_PERMIT.search(p.get("details") or "") else up).append(
+                f"permit {p['date']} {p.get('details')}")
+
+    text_ev = c5 + c4 + full + new + kit + bath + surf + upk + kept
+    age = (sd.year - int(year_built)) if (sd and year_built is not None) else None
+    remodel_items = len(set(kit)) + len(set(bath)) + len(set(surf)) + len(rp)
+    c: Optional[str] = None
+    if c5:
+        c = "C5"
+    elif c4 and not (kit and bath) and not full:
+        c = "C4"
+    elif new and age is not None and age <= 1:
+        c = "C1"
+    elif full or (kit and bath):
+        c = "C2"
+    elif kit or bath or remodel_items >= 2:
+        c = "C3"
+    elif kept or surf or upk:
+        c = "C3" if (surf or (age is not None and age <= 20)) else "C4"
+    if c is not None and age is not None and age <= 5 and c in ("C3", "C4") and not (c5 or c4):
+        c = "C2"
+        ev.append(f"built {year_built}: {age} years old at sale")
+
+    if c is not None and text_ev:
+        ev = [f'"{x}"' for x in dict.fromkeys(text_ev)] + rp + up + ev
+        return {"condition": c, "source": "listing_text", "confidence": "low",
+                "evidence": ev, "prior": prior}
+    ev = ev + rp + up + prior_ev
+    return {"condition": prior, "source": "assessor_prior", "confidence": "low",
+            "evidence": ev, "prior": prior}

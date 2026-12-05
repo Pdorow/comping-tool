@@ -566,3 +566,67 @@ def test_intake_candidate_rejects_listed(store):
     out = run_deal(d, store, rate=False)
     rej = [c for c in out["candidates"] if c["comp_id"] == "ps9-2026-01-01"]
     assert rej and rej[0]["status"] == "rejected" and "Condominium" in rej[0]["reason"]
+
+
+# ------------------------------------------------------------ provisional (no photos)
+
+def _text_rated(deal, source="listing_text"):
+    """Candidates lose their photo ratings; the deal carries fallback ratings at
+    the true condition instead (as condition_fallback would give)."""
+    from pathlib import Path
+    fb = {}
+    for c in deal["candidates"]:
+        cond = c.get("condition") or Path(c["photo_paths"][0]).stem.split("_")[1]
+        c["condition"], c["condition_confidence"], c["photo_paths"] = None, "none", []
+        fb[c["comp_id"]] = {"condition": cond, "source": source, "confidence": "low",
+                            "evidence": ['"test phrase"']}
+    deal["condition_fallbacks"] = fb
+    return deal
+
+
+def test_provisional_run_with_listing_text_ratings(store):
+    deal = _text_rated(mult_deal())
+    out = run_deal(deal, store, rate=False)
+    assert out["arv"] is not None, out["escalation_reasons"]
+    assert out["status"] == "needs_review"
+    assert out["provisional"]["fallback_ratings"]
+    assert out["confidence"] in ("C", "D")
+    a = out["arv"]
+    assert a["low"] <= a["point"] * 0.92 + 1000 and a["high"] >= a["point"] * 1.08 - 1000
+    assert out["arv"]["point"] == pytest.approx(MULT_TRUE_ARV, rel=0.08)
+    assert out["memo_markdown"].startswith("# PROVISIONAL")
+    assert "Provisional condition ratings" in out["memo_markdown"]
+    assert any(c["rating_status"] == "listing_text" for c in a["comps"])
+
+
+def test_assessor_prior_only_is_support_only_for_arv(store):
+    deal = _text_rated(mult_deal(), source="assessor_prior")
+    out = run_deal(deal, store, rate=False)
+    assert out["arv"] is None
+    reasons = [c["reason"] or "" for c in out["candidates"]]
+    assert any("assessor prior only" in r for r in reasons)
+
+
+def test_photo_path_untouched_when_ratings_exist(store):
+    out = run_deal(mult_deal(), store)
+    assert "provisional" not in out
+
+
+def test_skip_lines_leave_difference_unadjusted():
+    from comping.compute import build_row
+    from comping.models import Rate, RateTable
+    deal = arv_deal()
+    c = Comp.from_dict(deal["candidates"][0])
+    s = Subject.from_dict(deal["subject"])
+    s.post_rehab.baths_full = (c.characteristics.baths_full or 0) + 1
+    c.condition = s.target_condition
+    rt = RateTable(rates=[Rate(line="time", value=0.0, unit="pct_per_month"),
+                          Rate(line="gla", value=50.0, unit="usd_per_sf"),
+                          Rate(line="bath_half", value=5000.0, unit="usd"),
+                          Rate(line="bsmt_finish", value=20.0, unit="usd_per_sf"),
+                          Rate(line="garage_stall", value=10000.0, unit="usd")])
+    row = build_row(c, s, "arv", EFF, rt)
+    assert "bath_full" in row.missing_rates
+    row2 = build_row(c, s, "arv", EFF, rt, skip_lines={"bath_full"})
+    assert "bath_full" not in row2.missing_rates
+    assert any(u.startswith("bath_full +1") for u in row2.unadjusted)

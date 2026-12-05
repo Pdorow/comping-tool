@@ -197,6 +197,7 @@ class GridRow(_Base):
     lines_adjusted: int = 0
     missing_rates: list = field(default_factory=list)   # lines that needed a rate and had none
     months: Optional[float] = None
+    unadjusted: list = field(default_factory=list)  # provisional runs: differences left unadjusted
 
 
 @dataclass

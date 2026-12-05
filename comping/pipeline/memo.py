@@ -130,12 +130,45 @@ def _top_risks(out: dict) -> list[str]:
     return [_safe(x) for x in risks[:3]]
 
 
+def _provisional_section(prov: dict) -> list[str]:
+    L = ["## Provisional condition ratings (no photos)",
+         "| Comp | Rating | Source | Evidence |", "|---|---|---|---|"]
+    for cid, f in sorted((prov.get("fallback_ratings") or {}).items()):
+        ev = "; ".join(str(x) for x in (f.get("evidence") or [])[:6])
+        L.append(f"| {_safe(cid)} | {_safe(f.get('condition'))} | {_safe(f.get('source'))} | "
+                 f"{_safe(ev)} |")
+    L.append("")
+    un = prov.get("unadjusted_by_comp") or {}
+    if prov.get("unadjusted_lines"):
+        L.append("Lines with no usable rate, left unadjusted (comps ranked toward matching): "
+                 + ", ".join(prov["unadjusted_lines"]) + ".")
+        for cid, items in sorted(un.items()):
+            L.append(f"- {_safe(cid)}: " + "; ".join(_safe(x) for x in items))
+        L.append("")
+    sens = prov.get("sensitivity") or {}
+    if sens:
+        L.append("Sensitivity (weighted value with the market estimate that was not usable "
+                 "applied, same comps and weights):")
+        for line, d in sorted(sens.items()):
+            L.append(f"- {line} at {_usd(d['rate_usd'])}{'/sf' if 'sf' in d['unit'] else ''} "
+                     f"(t {d.get('t_stat') or 0:.2f}): without {_usd(d['weighted_without'])}, "
+                     f"with {_usd(d['weighted_with'])} ({d['difference']:+,.0f})")
+        L.append("")
+    return L
+
+
 def build_memo(out: dict) -> str:
     L: list[str] = []
-    L.append(f"# Comp analysis: {_safe(out.get('subject_address') or 'unknown subject')}")
+    prov = out.get("provisional")
+    L.append(f"# {'PROVISIONAL ' if prov else ''}Comp analysis: "
+             f"{_safe(out.get('subject_address') or 'unknown subject')}")
     L.append("")
     L.append(DISCLAIMER)
     L.append("")
+    if prov:
+        L.append("**PROVISIONAL**: " + _safe(prov.get("reason")) + ". Grade capped at C; range "
+                 f"widened to at least +/-{prov.get('range_band_pct', 8):g}%.")
+        L.append("")
     L.append(f"- Run: {_safe(out.get('run_id'))}")
     L.append(f"- Status: {_safe(out.get('status'))}")
     L.append(f"- Purpose / premise: {_safe(out.get('purpose'))} / {_safe(out.get('premise'))}")
@@ -161,6 +194,8 @@ def build_memo(out: dict) -> str:
                  f"{_usd(cr['spread'])}; the lower value ({cr['chosen']}) is reported.")
     L.append("")
 
+    if prov:
+        L += _provisional_section(prov)
     reasons = _top_reasons(out)
     if reasons:
         L.append("## Top reasons")

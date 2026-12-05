@@ -200,3 +200,37 @@ def test_cached_text_is_reparsed(tmp_path):
     c = A.AccurateClient(tmp_path)          # no browser started: cache hit only
     assert c.lookup("Elkhorn", "YRE2 00002A")["gla_sf"] == 1418
     assert c.fetched == 0
+
+
+def test_sale_for_prefers_price_match_over_zero_instruments():
+    rec = {"sales": [
+        {"date": "2026-07-23", "price": 0.0, "validity": "invalid",
+         "conveyance": "Termination of decedent's interest"},
+        {"date": "2026-07-30", "price": 355000.0, "validity": "valid", "conveyance": "Warranty deed"}]}
+    assert A.sale_for(rec, "2026-07-21", price=355000)["validity"] == "valid"
+    assert A.sale_for(rec, "2026-07-21")["price"] == 355000       # $0 instrument is not a sale
+    assert A.sale_for({"sales": rec["sales"][:1]}, "2026-07-21")["price"] == 0.0
+
+
+def test_build_deal_condition_fallbacks_and_multi_unit(cap):
+    import datetime as dt
+    cap = copy.deepcopy(cap)
+    dets = cap["details"]
+    pids = [p for p in dets if p != "1000"]
+    deal0 = build_deal(cap, subject_property_id="1000", purpose="offer", premise="arv",
+                       effective_date=EFF, extra={"condition": "C4"})
+    c0 = deal0["candidates"][0]
+    pid = c0["source_ids"]["propstream_id"]
+    close = dt.date.fromisoformat(c0["closing_date"])
+    ms = int(dt.datetime(close.year, close.month, close.day).timestamp() * 1000) - 20 * 86400000
+    dets[pid]["mlsListingDate"] = ms
+    dets[pid]["details"] = "Completely remodeled with new kitchen and new bath."
+    deal = build_deal(cap, subject_property_id="1000", purpose="offer", premise="arv",
+                      effective_date=EFF, extra={"condition": "C4"})
+    fb = deal["condition_fallbacks"][c0["comp_id"]]
+    assert fb["condition"] == "C2" and fb["source"] == "listing_text"
+    dets[pid]["details"] = "Side-by-side duplex, both units rented."
+    deal2 = build_deal(cap, subject_property_id="1000", purpose="offer", premise="arv",
+                       effective_date=EFF, extra={"condition": "C4"})
+    assert any("multi-unit" in r["reason"] for r in deal2["candidates_rejected"])
+    assert c0["comp_id"] not in {c["comp_id"] for c in deal2["candidates"]}

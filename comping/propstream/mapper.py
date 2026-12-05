@@ -251,12 +251,13 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
     return merged, src
 
 
-def assessor_sale_check(rec: Optional[dict], closing: Optional[date]) -> Optional[dict]:
-    """The assessor's sale on (about) this closing date, or None."""
+def assessor_sale_check(rec: Optional[dict], closing: Optional[date],
+                        price: Optional[float] = None) -> Optional[dict]:
+    """The assessor's record of this sale (date within 45 days, price-matched), or None."""
     if not rec or not closing:
         return None
     from comping.assessor.accurate import sale_for
-    return sale_for(rec, closing)
+    return sale_for(rec, closing, price=price)
 
 
 def _address(detail: dict) -> str:
@@ -489,7 +490,7 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
                        f"{assessor.get('kitchen_condition') or '?'}, bath "
                        f"{assessor.get('bath_condition') or '?'}, inspected "
                        f"{assessor.get('inspection_date') or '?'}")
-        a_sale = assessor_sale_check(assessor, closing)
+        a_sale = assessor_sale_check(assessor, closing, sale["price"])
         if a_sale:
             log.append(f"assessor sale {a_sale['date']} doc {a_sale.get('document')}: "
                        f"{a_sale.get('validity') or '?'} ({a_sale.get('conveyance') or '?'})")
@@ -725,8 +726,45 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
                 rejected.append({"comp_id": c.comp_id, "reason":
                                  f"not single-family ({_first(det.get('landUse'), (row or {}).get('landUse'))})"})
             continue
+        mu = _listing_multi_unit(det, c.closing_date)
+        if mu:
+            if rejected is not None:
+                rejected.append({"comp_id": c.comp_id,
+                                 "reason": f"listing text says multi-unit (\"{mu}\")"})
+            continue
         comps.append(c)
     return comps
+
+
+def _listing_multi_unit(detail: Optional[dict], closing: Optional[date]) -> Optional[str]:
+    """The multi-unit phrase from the listing for this sale (duplex, ...), else None."""
+    from comping.condition_fallback import listing_speaks_for_sale, says_multi_unit
+    detail = detail or {}
+    ld = to_date(detail.get("mlsListingDate"))
+    if not listing_speaks_for_sale(ld, closing):
+        return None
+    return says_multi_unit(detail.get("details"))
+
+
+def condition_fallbacks(capture: dict, comps: list[dict], assessor: Optional[dict]) -> dict:
+    """{comp_id: low-confidence condition at sale} from listing text, permits,
+    age and the assessor card (comping.condition_fallback). Used by the run
+    only for comps with no photo rating."""
+    from comping.condition_fallback import rate_condition
+    details = _details(capture)
+    assessor = {str(k): v for k, v in (assessor or {}).items()}
+    out = {}
+    for c in comps:
+        pid = str((c.get("source_ids") or {}).get("propstream_id"))
+        det = details.get(pid) or {}
+        rec = assessor.get(pid) if (assessor.get(pid) or {}).get("found") else None
+        r = rate_condition(det.get("details"), listing_date=to_date(det.get("mlsListingDate")),
+                           sale_date=c.get("closing_date"),
+                           year_built=(c.get("characteristics") or {}).get("year_built"),
+                           assessor=rec)
+        if r["condition"]:
+            out[c["comp_id"]] = r
+    return out
 
 
 def sale_matches(capture: dict, subject_property_id: Optional[str] = None) -> list[dict]:
@@ -814,6 +852,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         "interior_seen": False,
     }
     deal["subject_fact_sources"] = fact_sources
+    deal["condition_fallbacks"] = condition_fallbacks(capture, deal["candidates"], assessor)
     if diffs:
         deal["subject_record_differences"] = diffs
     if srec and srec.get("found", True):

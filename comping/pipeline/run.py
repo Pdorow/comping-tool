@@ -26,12 +26,13 @@ from comping.compute import (apply_caps, base_grade, bracketing, build_row,
                              monthly_medians, months_between, reconcile,
                              sensitivity, tightening_test, time_trend,
                              used_rate_lines)
-from comping.models import (CONDITIONS, PREMISES, PURPOSES, Comp, MaoInputs,
-                            Subject)
+from comping.models import (CONDITIONS, GRADES, PREMISES, PURPOSES, Comp, MaoInputs,
+                            Rate, RateTable, Subject)
 from comping.pipeline.memo import build_memo
 from comping.pipeline.rank import rank, score_comp, select_used
 from comping.pipeline.rates_gate import PROJECT_ROOT, build_rate_table
-from comping.pipeline.screen import has_source_id, screen
+from comping.pipeline.screen import FALLBACK_STATUSES, has_source_id, screen
+from comping.compute.grid import _condition_steps
 
 MIN_COMPS = 3
 HUMAN_STATUSES = ("human_confirmed", "human_changed")
@@ -149,6 +150,24 @@ def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
     return notes
 
 
+def apply_condition_fallbacks(comps: list[Comp], fallbacks: dict) -> dict:
+    """Give comps with no condition (no photo rating, none stored) the deal's
+    low-confidence fallback rating (comping.condition_fallback). Returns
+    {comp_id: fallback} for the comps it was applied to."""
+    used = {}
+    for c in comps:
+        f = fallbacks.get(c.comp_id)
+        if c.condition is not None or not isinstance(f, dict) or not f.get("condition"):
+            continue
+        if f.get("condition") not in CONDITIONS:
+            continue
+        c.condition = f["condition"]
+        c.condition_confidence = "inferred_weak"
+        c.rating_status = f.get("source") if f.get("source") in FALLBACK_STATUSES else "assessor_prior"
+        used[c.comp_id] = f
+    return used
+
+
 # ------------------------------------------------------------------ one premise
 
 def _fail(premise: str, reasons: list[str], **extra) -> dict:
@@ -163,15 +182,46 @@ def _fail(premise: str, reasons: list[str], **extra) -> dict:
 
 def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
                   deal: dict, area_sales: list[dict], trend: Optional[dict], *,
-                  has_scope: bool, interior_seen: bool, market_flag: bool) -> dict:
-    """Gates 5-9 for one premise: screen, rank, rates, grid, tests, reconcile."""
+                  has_scope: bool, interior_seen: bool, market_flag: bool,
+                  provisional: bool = False) -> dict:
+    """Gates 5-9 for one premise: screen, rank, rates, grid, tests, reconcile.
+
+    provisional (some comp conditions come from the no-photo fallback): property
+    lines with no usable rate are left unadjusted (listed per comp) and ranking
+    prefers comps that match on them; a comp whose condition differs from the
+    subject's needs a supported condition step rate or it stays support only;
+    the grade is capped at C, the range widened to at least +/-8%, and each
+    unadjusted line with a market estimate gets a with/without sensitivity."""
     res = _fail(premise, [])
     screened = screen(comps, subject, premise, eff)
     status = {c.comp_id: {"status": s, "reason": r} for c, s, r in screened}
     eligible = [c for c, s, _ in screened if s == "used"]
-    ranked = rank(eligible, subject, premise, eff)
+    unadj: frozenset = frozenset()
+    if provisional:
+        rt0, info0 = build_rate_table(deal, eff, max_months=12, area_sales=area_sales,
+                                      trend=trend,
+                                      subject_gla=subject.valued_characteristics(premise).gla_sf)
+        unadj = frozenset(l for l in ("bath_full", "bath_half", "bsmt_finish", "garage_stall")
+                          if rt0.get(l) is None)
+        res["unadjusted_lines"] = sorted(unadj)
+        res["unadjusted_estimates"] = {l: (info0.get("lines") or {}).get(l) or {} for l in unadj}
+        sc = subject.valued_condition(premise)
+        keep = []
+        for c in eligible:
+            steps, _ = _condition_steps(c.condition, sc) if (c.condition and sc) else ([], 0)
+            gone = [st for st in steps if rt0.get(st) is None]
+            if gone:
+                status[c.comp_id] = {"status": "support_only", "reason":
+                                     f"condition {c.condition} differs from the subject's {sc} "
+                                     f"and there is no supported rate for {', '.join(gone)} "
+                                     "(a provisional run does not invent one)"}
+            else:
+                keep.append(c)
+        eligible = keep
+    ranked = rank(eligible, subject, premise, eff, unadj)
     res["scores"] = {c.comp_id: s for c, s in ranked}
-    res["score_parts"] = {c.comp_id: score_comp(c, subject, premise, eff)[1] for c, _ in ranked}
+    res["score_parts"] = {c.comp_id: score_comp(c, subject, premise, eff, unadj)[1]
+                          for c, _ in ranked}
     used, sel_notes = select_used(ranked, subject, premise, min_n=MIN_COMPS)
     res["notes"].extend(sel_notes)
     used_ids = {c.comp_id for c in used}
@@ -197,7 +247,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         for c in used:
             try:
                 rows.append(build_row(c, subject, premise, eff, rt,
-                                      time_series=info["time_series"]))
+                                      time_series=info["time_series"], skip_lines=unadj))
             except ValueError as e:
                 errors.append(f"cannot compute comp {c.comp_id}: {e}")
         res["rates"], res["rate_info"] = rt, info
@@ -293,18 +343,57 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     g1, why1 = apply_caps(g0, rt, used, premise, subject_interior_seen=interior_seen,
                           has_scope=has_scope, market_thin_or_fast=market_flag,
                           used_lines=used_lines)
+    if provisional:
+        if GRADES.index(g1) < GRADES.index("C"):
+            g1 = "C"
+        why1 = why1 + ["PROVISIONAL: comp conditions from listing text (no photo ratings); "
+                       "grade capped at C"]
+        lo, hi = recon.range_low, recon.range_high
+        recon.range_low = min(lo, round(recon.point * (1 - PROVISIONAL_BAND), -3))
+        recon.range_high = max(hi, round(recon.point * (1 + PROVISIONAL_BAND), -3))
+        res["sensitivity_unadjusted"] = _unadjusted_sensitivity(
+            used, subject, premise, eff, rt, info, recon, res.get("unadjusted_estimates") or {})
+        res["unadjusted"] = {r.comp_id: r.unadjusted for r in rows if r.unadjusted}
     recon.grade_before_caps, recon.grade, recon.grade_reasons = g0, g1, why0 + why1
     res.update(recon=recon, grade=g1, grade_before_caps=g0, grade_reasons=why0 + why1,
                ok=True)
     return res
 
 
+PROVISIONAL_BAND = 0.08
+
+
+def _unadjusted_sensitivity(used, subject, premise, eff, rt, info, recon, estimates) -> dict:
+    """For each line left unadjusted that has a market estimate (t < 2): the
+    point value with that estimate applied, same comps and weights."""
+    from comping.pipeline.rates_gate import dollar_unit
+    out = {}
+    for line, est in sorted(estimates.items()):
+        v = est.get("value_usd")
+        if v is None:
+            continue
+        rt2 = RateTable(rates=list(rt.rates) + [Rate(line=line, value=float(v),
+                                                     unit=dollar_unit(line), source="derived",
+                                                     basis="sensitivity only (t < 2)")],
+                        gla_threshold_sf=rt.gla_threshold_sf, time_round_to=rt.time_round_to)
+        rows2 = [build_row(c, subject, premise, eff, rt2, time_series=info["time_series"])
+                 for c in used]
+        w = recon.weights
+        val = sum(w.get(r.comp_id, 0) * r.adjusted for r in rows2)
+        out[line] = {"rate_usd": v, "t_stat": est.get("t_stat"), "unit": dollar_unit(line),
+                     "weighted_without": recon.weighted_value, "weighted_with": val,
+                     "difference": val - recon.weighted_value,
+                     "by_comp": {r.comp_id: r.adjusted for r in rows2}}
+    return out
+
+
 def value_as_is(subject: Subject, comps, eff, deal, area_sales, trend, *,
-                interior_seen: bool, market_flag: bool) -> dict:
+                interior_seen: bool, market_flag: bool, provisional: bool = False) -> dict:
     """As-is value; with the interior unseen and a condition range given, run
     both ends (R21), report the spread and keep the lower (conservative) value."""
     cond_range = deal.get("subject_condition_range")
-    kw = dict(has_scope=True, interior_seen=interior_seen, market_flag=market_flag)
+    kw = dict(has_scope=True, interior_seen=interior_seen, market_flag=market_flag,
+              provisional=provisional)
     if not interior_seen and cond_range:
         bad = [c for c in cond_range if c not in CONDITIONS]
         if bad or len(cond_range) != 2:
@@ -624,6 +713,8 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         seen.add(c.comp_id)
         comps.append(c)
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
+    fallbacks = apply_condition_fallbacks(comps, deal.get("condition_fallbacks") or {})
+    provisional = any(c.rating_status in FALLBACK_STATUSES for c in comps)
     for c in comps:
         if has_source_id(c):
             store.save_comp(c)
@@ -632,12 +723,14 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     if premise == "arv":
         main = value_premise("arv", subject, comps, eff, deal, area_sales, trend,
                              has_scope=has_scope, interior_seen=interior_seen,
-                             market_flag=market_flag)
+                             market_flag=market_flag, provisional=provisional)
         secondary = value_as_is(subject, comps, eff, deal, area_sales, trend,
-                                interior_seen=interior_seen, market_flag=market_flag)
+                                interior_seen=interior_seen, market_flag=market_flag,
+                                provisional=provisional)
     else:
         main = value_as_is(subject, comps, eff, deal, area_sales, trend,
-                           interior_seen=interior_seen, market_flag=market_flag)
+                           interior_seen=interior_seen, market_flag=market_flag,
+                           provisional=provisional)
         secondary = None
 
     # candidate log (main premise)
@@ -683,6 +776,22 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         if trim.get("note"):
             notes.append(f"rates: {trim['note']}")
     block = _block(main)
+    if provisional:
+        out["provisional"] = {
+            "reason": "comp condition ratings come from listing text / assessor records, not "
+                      "photos; photo ratings will replace them",
+            "fallback_ratings": fallbacks,
+            "unadjusted_lines": main.get("unadjusted_lines") or [],
+            "unadjusted_by_comp": main.get("unadjusted") or {},
+            "unadjusted_estimates": main.get("unadjusted_estimates") or {},
+            "sensitivity": main.get("sensitivity_unadjusted") or {},
+            "range_band_pct": PROVISIONAL_BAND * 100}
+        notes.append("PROVISIONAL: condition ratings from listing text (no photos); grade "
+                     "capped at C, range widened; photo ratings will replace them")
+        for line in main.get("unadjusted_lines") or []:
+            est = (main.get("unadjusted_estimates") or {}).get(line) or {}
+            notes.append(f"{line}: no usable rate ({est.get('reason') or 'not derived'}); "
+                         "differences left unadjusted, comps ranked toward matching")
     out["comps"] = _comp_rows(main)
     out["rates_used"] = _rates_used(main)
     if premise == "arv":
@@ -756,6 +865,9 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     # gate 12: status
     if reasons:
         return finish("needs_human")
+    if provisional:
+        notes.append("status needs_review: PROVISIONAL value (no photo condition ratings)")
+        return finish("needs_review")
     used_all = list(main["used"]) + (list(secondary["used"]) if secondary and secondary["ok"]
                                      else [])
     auto = sorted({c.comp_id for c in used_all if c.rating_status == "auto"})

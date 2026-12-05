@@ -145,3 +145,27 @@ non-single-family; searches by parcel number first, then by house number and str
   `<data dir>/assessor/accurate/<municipality>/<parcel>.json` (misses too), so a
   parcel is fetched once. A CAPTCHA, block page, HTTP error or unknown page stops
   the run (exit 3). Owner names and mailing addresses are never stored.
+
+## Provisional runs (no photo ratings)
+
+When a comp has no photo rating, `build_deal` stores a low-confidence condition
+in `deal["condition_fallbacks"]` (comping/condition_fallback.py, rule-based, no
+API calls): listing-description phrases for that sale (only a listing dated
+within a year before the sale), assessor permits in the 3 years before, age at
+sale, and the assessor kitchen/bath condition as a weak prior. Source is
+`listing_text` (evidence phrases found) or `assessor_prior` (nothing in the text).
+
+The run uses them only when no photo or stored rating exists, and then:
+
+* labels the memo and output PROVISIONAL; status is needs_review;
+* caps the grade at C and widens the range to at least +/-8% of the point;
+* keeps `assessor_prior`-only comps support-only for ARV;
+* needs a supported condition step rate for any comp whose condition differs
+  from the subject's (none is invented), else that comp stays support-only;
+* leaves property lines with no usable rate (t < 2, n too small, wrong sign)
+  unadjusted, lists each difference per comp, ranks comps toward matching on
+  them, and shows a with/without sensitivity using the unusable estimate.
+
+Every other gate is unchanged; photo ratings replace the fallback as soon as
+they exist. Candidates whose listing for the sale says duplex / side-by-side /
+two units are rejected at intake.

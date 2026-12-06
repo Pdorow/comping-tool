@@ -178,3 +178,16 @@ def test_provisional_is_said_once_in_notes():
                      "status needs_review: PROVISIONAL value (no photo condition ratings)"]}
     texts = [x["text"] for x in plain_run(out)["notes"]]
     assert sum(t.startswith("Provisional") for t in texts) == 1
+
+
+def test_counts_read_as_words_not_sale_s():
+    from comping.web.plain import plain
+    t = plain("not adjusted because a record does not show it: bsmt_finish (4 comp(s))")
+    assert "comp(s)" not in t and "4 comps" in t
+    t = plain("1 sale(s) show no finished basement on the assessor card but the listing "
+              "describes a finished lower level, so their finished basement is treated as "
+              "unknown and not adjusted: 1 Main St")
+    assert t.startswith("1 sale shows")
+    assert "Dated but livable\", dated" not in plain(
+        "this house's condition today is not known, so it is valued as typical (C4); tell the "
+        "tool its real condition to firm this up")

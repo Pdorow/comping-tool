@@ -257,6 +257,31 @@ def _default_feature_rates(deal: dict, rt, info: dict) -> None:
                 add(line, level * pct / 100.0, f"{pct:g}% of the area price level ${level:,.0f}")
 
 
+# a listing that says the lower level is finished, when the assessor card says
+# 0 finished basement sq ft: the card is likely stale (cards are often
+# inspected decades ago), so 0 is not trusted
+FINISHED_LOWER = re.compile(
+    r"(?<!un)(?<!un-)\bfinished (?:lower(?:[- ]level)?|basement|bsmt|ll)\b"
+    r"|\brec(?:reation)? ?room\b"
+    r"|\b(?:family|living|great|media) room (?:in|on) the (?:lower level|basement)\b"
+    r"|\blower[- ]level (?:family|rec|living|media|bonus) ?room\b"
+    r"|\b(?:lower level|basement|ll) (?:is |was )?(?:fully |partially |nicely |beautifully )?finished\b",
+    re.I)
+
+
+def stale_basement_cards(comps: list[Comp]) -> list[str]:
+    """Best effort: a comp whose record says 0 finished basement while its
+    listing describes a finished lower level gets an unknown basement (left
+    unadjusted and flagged) instead of 0. Returns the street addresses."""
+    out = []
+    for c in comps:
+        ch = c.characteristics
+        if ch is not None and ch.bsmt_finished_sf == 0 and FINISHED_LOWER.search(c.remarks or ""):
+            ch.bsmt_finished_sf = None
+            out.append((c.address or c.comp_id).split(",")[0])
+    return out
+
+
 def assume_conditions(comps: list[Comp]) -> list[str]:
     """Best effort: a comp with no condition evidence at all is taken as
     typical (C4) so it can still be compared; it gets half weight."""
@@ -935,8 +960,8 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         subject = replace(subject, condition=ASSUMED_CONDITION, condition_confidence="none")
         deal["_assumed_subject_condition"] = True
         assumptions.append(f"this house's condition today is not known, so it is valued as "
-                           f"typical ({ASSUMED_CONDITION}, dated but livable); tell the tool its "
-                           "real condition to firm this up")
+                           f"typical ({ASSUMED_CONDITION}); tell the tool its real condition to "
+                           "firm this up")
     if not interior_seen:
         assumptions.append("R21 subject interior not seen: grade capped at C")
     if premise == "arv" and subject.post_rehab is None:
@@ -996,6 +1021,13 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
             continue
         seen.add(c.comp_id)
         comps.append(c)
+    if be:
+        stale = stale_basement_cards(comps)
+        if stale:
+            notes.append(
+                f"{len(stale)} sale(s) show no finished basement on the assessor card but the "
+                "listing describes a finished lower level, so their finished basement is "
+                "treated as unknown and not adjusted: " + ", ".join(stale))
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
     fallbacks = apply_condition_fallbacks(comps, deal.get("condition_fallbacks") or {})
     if be:

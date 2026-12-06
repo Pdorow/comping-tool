@@ -247,3 +247,51 @@ def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Pat
     log(f"assessor records: {found} of {len(recs)} properties found. "
         + deal["fact_sources"]["note"])
     return deal
+
+
+# paced page loads one new lookup costs (3 to 5 s each): a search and a record
+# page on the portals, one query on the ArcGIS parcel layers, none on the
+# Milwaukee files (downloaded once)
+REQUESTS_PER_LOOKUP = {"accurate": 2, "assessordata": 2, "madison": 1, "waukesha": 1,
+                       "milwaukee": 0}
+
+
+def _is_cached(name: str, muni, t: dict, data_dir: Path) -> bool:
+    if name == "accurate":
+        from comping.assessor.accurate import _cache_path
+        key = t["parcel"] or t["address"]
+        return bool(key) and any(_cache_path(data_dir, m, key).exists() for m in muni or [])
+    if name in ("madison", "waukesha"):
+        mod = __import__(f"comping.assessor.{name}", fromlist=["x"])
+        src = (mod.MadisonSource if name == "madison" else mod.WaukeshaSource)(data_dir)
+        key = src.parcel_key(t["parcel"]) or t["address"] or "".join(
+            ch for ch in str(t["parcel"] or "") if ch.isdigit())
+        return not key or src._path(key).exists()
+    if name == "assessordata":
+        from comping.assessor.assessordata import CITIES, AssessorDataSource
+        conf = CITIES.get((t["city"] or "").strip().lower())
+        street = (t["address"] or "").split(",")[0].strip()
+        return not conf or not street or AssessorDataSource(data_dir)._path(conf[0], street).exists()
+    return True
+
+
+def lookup_estimate(capture: dict, data_dir: Path, municipality: Optional[str] = None) -> dict:
+    """{"targets", "new", "low_s", "high_s"}: how many properties the assessor
+    step will look up that are not saved yet, and how long that takes at the
+    3 to 5 second pace. Reads only the saved cache, never the network."""
+    from comping.assessor.accurate import municipality_names
+    names = municipality_names(data_dir)
+    tg = targets(capture, subject_id_of(capture))
+    new, reqs = 0, 0
+    for t in tg:
+        src = source_for(t["city"], municipality, names)
+        if not src:
+            continue
+        try:
+            hit = _is_cached(src[0], src[1], t, Path(data_dir))
+        except Exception:          # an estimate must never stop a run
+            hit = False
+        if not hit:
+            new += 1
+            reqs += REQUESTS_PER_LOOKUP.get(src[0], 1)
+    return {"targets": len(tg), "new": new, "low_s": reqs * 3 + 5, "high_s": reqs * 5 + 15}

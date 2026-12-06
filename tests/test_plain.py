@@ -148,3 +148,25 @@ def test_long_unrated_list_is_counted_not_listed():
                           for i in range(9)]}
     t = plain_run(out)["escalation_reasons"][0]["text"]
     assert "9 nearby sales have no condition rating" in t and "Main St" not in t
+
+
+def test_confidence_line_says_why_and_what_would_raise_it():
+    from comping.web.plain import confidence_line
+    # the 437 Patricia St copy after rating 425 Patricia and 410 E 3rd yourself
+    comp = lambda cid, addr, st, cd: {"comp_id": cid, "address": addr, "rating_status": st,  # noqa: E731
+                                      "contract_date": cd, "condition_confidence":
+                                      "inferred_weak" if st == "listing_text" else "inferred_strong"}
+    out = {"premise": "arv", "effective_date": "2026-12-05", "arv": {
+        "grade": "C", "grade_reasons": [
+            "C: 3 comps; oldest contract 18.9 mo; half-range 2.6% of point; 0 comp(s) gross >= 15%",
+            "R23 ARV comp condition evidence weaker than inferred_strong (ps1854064611-2026-08-24): cap C (no change)",
+            "PROVISIONAL: comp conditions from listing text (no photo ratings); grade capped at C"],
+        "comps": [comp("ps1854064611-2026-08-24", "418 E 3rd Ave, Elkhorn, WI", "listing_text", "2026-07-15"),
+                  comp("ps1854064606-2025-06-18", "410 E 3rd Ave, Elkhorn, WI", "human_confirmed", "2025-05-09"),
+                  comp("ps1854074096-2025-07-21", "425 Patricia St, Elkhorn, WI", "human_confirmed", "2025-06-11")]}}
+    assert confidence_line(out) == (
+        "Fair because 418 E 3rd Ave is rated only from its listing, two comps sold over a year ago "
+        "and only 3 comps qualified. Rating 418 E 3rd Ave yourself would raise it.")
+    assert plain_run(out)["confidence"]["text"].startswith("Fair because")
+    out["arv"]["grade"] = None
+    assert confidence_line(out) is None

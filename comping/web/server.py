@@ -193,6 +193,22 @@ def extra_to_facts(extra: dict) -> dict:
 
 # ------------------------------------------------------------------ jobs
 
+def expect_lookups(est: dict) -> str:
+    """'About 18 to 30 minutes for 176 properties not looked up before' or
+    'A few seconds, already saved'."""
+    n = est.get("new") or 0
+    if n == 0:
+        return "A few seconds, already saved"
+    lo, hi = est["low_s"] / 60, est["high_s"] / 60
+    if hi < 1.5:
+        span = "under a minute"
+    else:
+        lo_m, hi_m = max(1, round(lo)), max(2, round(hi))
+        span = f"about {lo_m} to {hi_m} minutes" if hi_m > lo_m else f"about {hi_m} minutes"
+    return (f"{span[0].upper() + span[1:]} for {n} propert{'y' if n == 1 else 'ies'} "
+            "not looked up before")
+
+
 class Job:
     """One deal's background work: a list of CLI steps run one after another."""
 
@@ -221,7 +237,10 @@ class Job:
                 "step": self.steps[min(self.index, len(self.steps) - 1)]["key"],
                 "steps": [{"key": s["key"], "label": s["label"],
                            "state": ("done" if i < self.index or self.state == "done"
-                                     else self.state if i == self.index else "waiting")}
+                                     else self.state if i == self.index else "waiting"),
+                           "expect": s.get("expect"),
+                           "elapsed": (round((s.get("ended") or time.time()) - s["began"])
+                                       if s.get("began") else None)}
                           for i, s in enumerate(self.steps)],
                 "log": self.log[-120:], "run_id": self.run_id,
                 "seconds": round((self.finished or time.time()) - self.started),
@@ -555,6 +574,8 @@ class App:
         finished_ok = False
         for i, step in enumerate(job.steps):
             job.index = i
+            step["expect"] = self._expect(step, d)
+            step["began"] = time.time()
             job.say(f"== {step['label']}")
             quiet = step["key"] == "run"        # its stdout is one JSON document
             try:
@@ -570,6 +591,7 @@ class App:
                 (captured.append if quiet else job.say)(line)
             err = proc.stderr.read() if quiet and proc.stderr else ""
             code = proc.wait()
+            step["ended"] = time.time()
             job.proc = None
             if job.state == "cancelled":
                 break
@@ -600,6 +622,22 @@ class App:
         job.finished = time.time()
         if finished_ok:
             job.state = "done"
+
+    def _expect(self, step: dict, d: Path) -> str:
+        """An honest time expectation for one step, in plain words."""
+        if step["key"] == "capture":
+            return "Usually 3 to 6 minutes after you sign in"
+        if step["key"] == "run":
+            return "A few seconds"
+        if step["key"] == "rebuild":
+            try:
+                from comping.assessor.gather import lookup_estimate
+                cap = self._read_json(d / "capture.json") or {}
+                est = lookup_estimate(cap, self.data_dir)
+            except Exception:
+                return "Depends on how many properties are new"
+            return expect_lookups(est)
+        return ""
 
     def cancel(self, slug: str) -> None:
         job = self.jobs.get(slug)

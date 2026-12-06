@@ -303,3 +303,40 @@ def test_no_usable_comps_is_explained_by_counts():
     assert t.startswith("None of the 12 nearby sales it found could be used as a comp: "
                         "11 have no finished-basement size on record, 7 are too different in size "
                         "and 1 was not a normal market sale.")
+
+
+def test_lookup_time_expectation_in_plain_words():
+    assert web.expect_lookups({"new": 0, "low_s": 5, "high_s": 15}) == "A few seconds, already saved"
+    # 866 Steven St against the real cache: 176 new portal lookups, 2 paced pages each
+    assert web.expect_lookups({"new": 176, "low_s": 1061, "high_s": 1775}) == \
+        "About 18 to 30 minutes for 176 properties not looked up before"
+    assert web.expect_lookups({"new": 1, "low_s": 11, "high_s": 25}) == \
+        "Under a minute for 1 property not looked up before"
+
+
+def test_running_step_carries_expectation_and_elapsed(tmp_path):
+    gate = threading.Event()
+
+    class Slow(FakeProc):
+        def wait(self):
+            gate.wait(5)
+            return 0
+    run_out = json.dumps({"run_id": "r1", "status": "complete"})
+    app, calls = _app(tmp_path, [Slow(""), FakeProc(run_out)])
+    d = tmp_path / "deals" / "1-main-st-madison-wi"
+    d.mkdir(parents=True)
+    (d / "capture.json").write_text("{}")
+    (d / "deal.json").write_text(json.dumps({"subject": {"address": "1 Main St, Madison, WI"}}))
+    app.rerun("1-main-st-madison-wi", {"premise": "as_is", "facts": {}})
+    job = app.jobs["1-main-st-madison-wi"]
+    for _ in range(100):
+        if job.to_dict()["steps"][0].get("expect"):
+            break
+        threading.Event().wait(0.02)
+    st = job.to_dict()["steps"]
+    assert st[0]["state"] == "running" and st[0]["expect"] and st[0]["elapsed"] is not None
+    assert st[1]["expect"] is None
+    gate.set()
+    _wait(job)
+    st = job.to_dict()["steps"]
+    assert st[1]["expect"] == "A few seconds" and all(s["state"] == "done" for s in st)

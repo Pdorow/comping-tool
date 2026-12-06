@@ -237,3 +237,69 @@ def test_after_repair_plan_is_saved_as_the_scope():
     assert extra["rehab_scope"] == {"notes": "new kitchen, two baths"}
     assert web.extra_to_facts(extra)["scope_notes"] == "new kitchen, two baths"
     assert "rehab_scope" not in web.facts_to_extra({"scope_notes": ""}, extra)
+
+
+def test_rating_questions_put_same_type_and_nearest_sales_first():
+    from comping.web.needs import build_needs
+    prior = "condition from the assessor prior only (no listing evidence): support only for ARV"
+    cand = lambda cid, att, mi, price=300000: {  # noqa: E731
+        "comp_id": cid, "address": f"{cid} St, Elkhorn, WI", "distance_mi": mi,
+        "closing_date": "2025-06-18", "sale_price": price,
+        "characteristics": {"attachment": att}}
+    deal = {"subject": {"characteristics": {"attachment": "zero_lot_line"}},
+            "candidates": [cand("far-detached", "detached", 0.05), cand("far-twin", "zero_lot_line", 0.4),
+                           cand("near-twin", "zero_lot_line", 0.11, 307000)]}
+    out = {"status": "needs_human",
+           "escalation_reasons": ["R1 only 0 comp(s) survive screening for the arv premise"],
+           "candidates": [{"comp_id": c["comp_id"], "address": c["address"], "reason": prior}
+                          for c in deal["candidates"]]}
+    needs = build_needs(out, deal, {}, has_capture=True, premise="arv")
+    assert [n["comp_id"] for n in needs if n["kind"] == "rate"] == ["near-twin", "far-twin",
+                                                                   "far-detached"]
+    first = next(n for n in needs if n["kind"] == "rate")
+    assert first["sale"] == "Twin home, 0.11 mi away, sold Jun 2025 for $307,000"
+
+
+def test_needs_ask_for_todays_condition_alongside_a_missing_fact():
+    from comping.web.needs import build_needs
+    out = {"status": "needs_human", "escalation_reasons": [
+        "subject gate: subject finished basement sf unknown for the as_is premise "
+        "(every grid line needs the subject's value)"], "candidates": []}
+    needs = build_needs(out, {"subject": {"condition": None}}, {}, has_capture=True,
+                        premise="as_is")
+    assert [n["kind"] for n in needs] == ["fact", "condition_now"]
+    known = build_needs(out, {"subject": {"condition": "C4"}}, {}, has_capture=True,
+                        premise="as_is")
+    assert [n["kind"] for n in known] == ["fact"]
+
+
+def test_condition_asked_even_when_nobody_has_been_inside():
+    """866 Steven St: interior_seen false, no condition range; the run still
+    stops on today's condition, so ask it with the basement question."""
+    from comping.web.needs import build_needs
+    out = {"status": "needs_human", "escalation_reasons": [
+        "subject gate: subject finished basement sf unknown for the as_is premise"],
+        "candidates": []}
+    deal = {"interior_seen": False, "subject": {"condition": None}}
+    assert [n["kind"] for n in build_needs(out, deal, {}, has_capture=True, premise="as_is")] \
+        == ["fact", "condition_now"]
+
+
+def test_no_usable_comps_is_explained_by_counts():
+    """866 Steven St on real data: nothing to answer, so say why the sales failed."""
+    from comping.web.needs import build_needs
+    gap = "data gap: comp bsmt_finish unknown"
+    cands = ([{"comp_id": f"a{i}", "status": "support_only", "reason":
+               f"R5 GLA 2128 sf is outside +/-25% of the subject's 1232 sf; {gap}"} for i in range(7)]
+             + [{"comp_id": f"b{i}", "status": "support_only", "reason": gap} for i in range(4)]
+             + [{"comp_id": "c", "status": "rejected", "reason": "R2 multi-parcel sale"}])
+    out = {"status": "needs_human", "candidates": cands, "escalation_reasons": [
+        "R1 only 0 comp(s) survive screening for the as_is premise (need 3 verified closed "
+        "comps <= 12 months); widen the search or review the support-only list"]}
+    needs = build_needs(out, {"subject": {"condition": "C4"}}, {}, has_capture=True,
+                        premise="as_is")
+    assert len(needs) == 1 and needs[0]["kind"] == "text" and "raw" not in needs[0]
+    t = needs[0]["text"]
+    assert t.startswith("None of the 12 nearby sales it found could be used as a comp: "
+                        "11 have no finished-basement size on record, 7 are too different in size "
+                        "and 1 was not a normal market sale.")

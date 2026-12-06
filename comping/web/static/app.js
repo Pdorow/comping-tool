@@ -108,9 +108,12 @@
   }
   function answerCard(d, mb) {
     const out = d.run, b = mb.b, conf = CONFIDENCE[b.grade] || ["Confidence not graded", ""];
+    const tc = (d.facts || {}).target_condition || d.subject.target_condition;
+    const guessed = b.comps.filter((c) => /listing_text|assessor_prior/.test(c.rating_status || "")).map((c) => street(c.address));
+    const list = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
     const why = ((d.plain || {})[out.premise === "arv" ? "arv" : "market_as_is"] || {}).grade_reasons || [];
     return h("section", { class: "card answer" },
-      h("p", { class: "label" }, mb.label),
+      h("p", { class: "label" }, mb.label, out.premise === "arv" && COND[tc] ? `, finished as "${COND[tc]}"` : null),
       h("p", { class: "value" }, usd(b.point)),
       h("p", { class: "range" }, "Likely between ", h("strong", {}, usd(b.low)), " and ", h("strong", {}, usd(b.high))),
       h("div", { class: "chips" },
@@ -119,7 +122,8 @@
         out.provisional ? h("span", { class: "chip fair" }, "Provisional") : null),
       rangePlot(b),
       out.provisional ? h("p", { class: "note" }, h("strong", {}, "Provisional. "),
-        "Some comps were rated from their listing description because photos were not available. Set their condition yourself under Comps to firm this up.") : null,
+        guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated from the listing description, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
+          : "Some sales were rated from their listing description, not photos.") : null,
       (mb.other || out.investor_mao) ? h("div", { class: "also" },
         mb.other ? h("div", {}, h("span", {}, mb.other[0]), h("strong", {}, usd(mb.other[1].point))) : null,
         out.investor_mao ? [h("div", {}, h("span", {}, "Most to pay for a flip"), h("strong", {}, usd(out.investor_mao.flip))),
@@ -148,13 +152,18 @@
       n.need_plan ? li("What work is planned?", "A line is enough, such as: new kitchen, two baths, flooring, paint.",
         h("input", { class: "input", autocomplete: "off", "aria-label": "Planned work", value: S.answers["fact:scope_notes"] ?? "",
           oninput: (e) => answer("fact:scope_notes", e.target.value.trim()) }), true) : null];
-    if (n.kind === "lower_target") return li(`No recent sale nearby sold as "${n.from_name}".`,
-      `${n.count} nearby sale${n.count === 1 ? " was" : "s were"} "${n.to_name}" (${n.examples.join(", ")}). Valuing at that level gives a floor: your finished house should be worth at least that.`,
-      h("button", { class: "btn", type: "button", onclick: () => resolve({ facts: { target_condition: n.to } }) }, `Value it as "${n.to_name}"`));
+    if (n.kind === "lower_target") {
+      const on = S.answers["fact:target_condition"] === n.to;
+      return li(`No recent sale nearby sold as "${n.from_name}".`,
+        `${n.count} nearby sale${n.count === 1 ? " was" : "s were"} "${n.to_name}" (${n.examples.join(", ")}). Valuing at that level gives a floor: your finished house should be worth at least that. You can change it back under Edit.`,
+        h("label", { class: "toggle" + (on ? " on" : "") },
+          h("input", { type: "checkbox", checked: on || null, onchange: (e) => { answer("fact:target_condition", e.target.checked ? n.to : ""); renderMain(); } }),
+          h("span", {}, `Value it as "${n.to_name}"`)));
+    }
     if (n.kind === "rate") {
       const key = "rate:" + n.comp_id;
       const guess = n.guess ? `The tool's guess from the ${n.guess_source || "records"}: ${COND[n.guess] || n.guess}. It will not use a guess from records alone.` : "Nothing on record says.";
-      return li(`What shape was ${n.address} in when it sold?`, [guess,
+      return li(`What shape was ${n.address} in when it sold?`, [n.sale ? h("span", { class: "sale" }, n.sale + ". ") : null, guess,
         n.remarks ? h("details", { class: "more" }, h("summary", {}, "Read its listing description"), h("p", {}, n.remarks)) : null],
         condSelect("r", S.answers[key], "I don't know", (e) => answer(key, e.target.value)));
     }
@@ -213,7 +222,7 @@
 
   // ---------- this house
   function sourceName(src, mine) {
-    if (mine || /^user/i.test(src || "")) return "Your number";
+    if (mine || /^user/i.test(src || "")) return "Yours";
     if (/assessor/i.test(src || "")) return "Public record";
     if (/propstream/i.test(src || "")) return "PropStream";
     if (/listing/i.test(src || "")) return "Listing";
@@ -274,7 +283,7 @@
       return h("li", { class: "row" },
         h("button", { class: "row-main", type: "button", "aria-expanded": String(open), onclick: () => { open ? S.open.delete(c.comp_id) : S.open.add(c.comp_id); renderMain(); } },
           h("span", { class: "name" }, street(c.address)),
-          h("span", { class: "meta" }, [`Sold ${when(c.contract_date) || ""} for ${usd(c.sale_price)}`, COND[c.condition], c.distance_mi != null ? `${c.distance_mi} mi away` : null].filter(Boolean).join(", ")),
+          h("span", { class: "meta" }, [`Sold ${when(c.contract_date) || ""} for ${usd(c.sale_price)}`, COND[c.condition], c.distance_mi != null ? `${Number(c.distance_mi).toFixed(2)} mi away` : null].filter(Boolean).join(", ")),
           h("span", { class: "num" }, h("span", {}, "Adjusted to this house"), h("strong", {}, usd(c.adjusted))), chevron()),
         open ? h("div", { class: "detail" },
           h("table", { class: "adj" }, h("tbody", {},

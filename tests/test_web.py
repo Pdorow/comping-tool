@@ -271,3 +271,35 @@ def test_needs_ask_for_todays_condition_alongside_a_missing_fact():
     known = build_needs(out, {"subject": {"condition": "C4"}}, {}, has_capture=True,
                         premise="as_is")
     assert [n["kind"] for n in known] == ["fact"]
+
+
+def test_condition_asked_even_when_nobody_has_been_inside():
+    """866 Steven St: interior_seen false, no condition range; the run still
+    stops on today's condition, so ask it with the basement question."""
+    from comping.web.needs import build_needs
+    out = {"status": "needs_human", "escalation_reasons": [
+        "subject gate: subject finished basement sf unknown for the as_is premise"],
+        "candidates": []}
+    deal = {"interior_seen": False, "subject": {"condition": None}}
+    assert [n["kind"] for n in build_needs(out, deal, {}, has_capture=True, premise="as_is")] \
+        == ["fact", "condition_now"]
+
+
+def test_no_usable_comps_is_explained_by_counts():
+    """866 Steven St on real data: nothing to answer, so say why the sales failed."""
+    from comping.web.needs import build_needs
+    gap = "data gap: comp bsmt_finish unknown"
+    cands = ([{"comp_id": f"a{i}", "status": "support_only", "reason":
+               f"R5 GLA 2128 sf is outside +/-25% of the subject's 1232 sf; {gap}"} for i in range(7)]
+             + [{"comp_id": f"b{i}", "status": "support_only", "reason": gap} for i in range(4)]
+             + [{"comp_id": "c", "status": "rejected", "reason": "R2 multi-parcel sale"}])
+    out = {"status": "needs_human", "candidates": cands, "escalation_reasons": [
+        "R1 only 0 comp(s) survive screening for the as_is premise (need 3 verified closed "
+        "comps <= 12 months); widen the search or review the support-only list"]}
+    needs = build_needs(out, {"subject": {"condition": "C4"}}, {}, has_capture=True,
+                        premise="as_is")
+    assert len(needs) == 1 and needs[0]["kind"] == "text" and "raw" not in needs[0]
+    t = needs[0]["text"]
+    assert t.startswith("None of the 12 nearby sales it found could be used as a comp: "
+                        "11 have no finished-basement size on record, 7 are too different in size "
+                        "and 1 was not a normal market sale.")

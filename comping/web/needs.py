@@ -105,7 +105,7 @@ def build_needs(out: Optional[dict], deal: dict, ratings: dict, *, has_capture: 
     # ask now for what the next run would stop on, so one answer round is enough
     subj = deal.get("subject") or {}
     kinds = {n["kind"] for n in needs}
-    if subj and premise == "as_is" and not subj.get("condition") and deal.get("interior_seen") is not False \
+    if subj and premise == "as_is" and not subj.get("condition") \
             and "condition_now" not in kinds and needs:
         needs.append({"kind": "condition_now"})
     if subj and premise == "arv" and not subj.get("target_condition") and "scope" not in kinds and needs:
@@ -141,7 +141,41 @@ def build_needs(out: Optional[dict], deal: dict, ratings: dict, *, has_capture: 
     if len(unrated) > MAX_RATE_ASKS:
         needs.append({"kind": "text", "text": f"{len(unrated) - MAX_RATE_ASKS} more sales have no "
                       "condition rating. They are listed under Sales left out."})
+    if r1 is not None and r1 not in handled and cands:
+        handled.add(r1)
+        needs.append({"kind": "text", "text": why_no_comps(cands)})
     for i, r in enumerate(reasons):
         if i not in handled:
             needs.append({"kind": "text", "raw": r})
     return needs
+
+
+WHY = ((("is too different in size", "are too different in size"), r"\bR5 GLA \d"),
+       (("has no finished-basement size on record", "have no finished-basement size on record"),
+        r"data gap: comp bsmt_finish"),
+       (("was in a very different condition", "were in a very different condition"),
+        r"more than one step from the subject|no supported rate"),
+       (("sold too long ago", "sold too long ago"), r"months before the effective date"),
+       (("was not a normal market sale", "were not normal market sales"),
+        r"^R2 |; R2 |arm's-length|R3 "),
+       (("has no condition rating", "have no condition rating"),
+        r"no condition rating|assessor prior only"),
+       (("is a different kind of home", "are a different kind of home"),
+        r"attachment \w+ differs|condominium"))
+
+
+def why_no_comps(cands: list[dict]) -> str:
+    """Why the sales that were found could not be used, counted by reason."""
+    usable = [c for c in cands if c.get("status") != "used"]
+    counts = []
+    for label, pat in WHY:
+        n = sum(1 for c in usable if re.search(pat, c.get("reason") or ""))
+        if n:
+            counts.append((n, label))
+    counts.sort(key=lambda x: -x[0])
+    parts = [f"{n} {label[0] if n == 1 else label[1]}" for n, label in counts[:4]]
+    head = f"None of the {len(usable)} nearby sales it found could be used as a comp"
+    body = (": " + ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]) \
+        if parts else ""
+    return (head + body + ". It needs 3. More sales from a wider search would fix this; "
+            "you can also check the list under Left out.")

@@ -246,3 +246,8 @@ details.more pre { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
 .toggle input { width: 18px; height: 18px; accent-color: var(--blue); flex: none; margin: 0; }
 .toggle.on { background: color-mix(in srgb, var(--blue) 14%, var(--card)); color: var(--text); box-shadow: inset 0 0 0 1.5px var(--blue); }
 .ask .sale { color: var(--text); }
+.content { min-width: 0; }
+@media (max-width: 560px) {
+  .segmented { display: flex; width: 100%; }
+  .segmented button { flex: 1 1 0; padding: 6px 6px; white-space: normal; font-size: 13px; line-height: 1.25; }
+}

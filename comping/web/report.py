@@ -12,7 +12,7 @@ import re
 from datetime import date
 from typing import Any, Optional
 
-from comping.web.plain import context as plain_context, plain, plain_weight
+from comping.web.plain import context as plain_context, plain, plain_weight, rated_from
 
 COND = {"C1": "New construction", "C2": "Fully remodeled", "C3": "Updated, move-in ready",
         "C4": "Dated but livable", "C5": "Needs major work", "C6": "Not livable"}
@@ -98,6 +98,13 @@ def _line_key(name: str) -> str:
         if n.startswith(k):
             return k
     return n
+
+
+def _worth_sub(rates: list) -> str:
+    if any(not r.get("n") for r in rates):
+        return ("Measured from the area's own recent sales where they show it; the rest are "
+                "typical figures, marked as such.")
+    return "Measured for this house from the area's own recent sales."
 
 
 def _rate_name(r: dict) -> str:
@@ -224,8 +231,11 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
                    if c.get("rating_status") in ("listing_text", "assessor_prior", "assumed_typical")]
         who = (_join(guessed) + (" was" if len(guessed) == 1 else " were")) if guessed \
             else "Some sales were"
+        src = rated_from([c.get("rating_status") for c in b.get("comps") or []
+                          if c.get("rating_status") in ("listing_text", "assessor_prior",
+                                                        "assumed_typical")], len(guessed))
         prov = ('<p class="flag"><strong>Provisional.</strong> '
-                f"{_e(who)} rated from records because photos were not "
+                f"{_e(who)} rated {_e(src)} because photos were not "
                 "available, so the range is wider.</p>" if out.get("provisional") else "")
         mao = out.get("investor_mao") or {}
         side = "".join(f"<div><span>{_e(k)}</span><strong>{_usd(v)}</strong></div>" for k, v in [
@@ -270,7 +280,7 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
             f"{_e(_rate_source(r))}"
             "</td></tr>" for r in rates)
         parts.append('<section class="block"><h2>What each feature is worth here</h2>'
-                     "<p class=\"sub\">Measured for this house from the area's own recent sales.</p>"
+                     f"<p class=\"sub\">{_e(_worth_sub(rates))}</p>"
                      f'<table class="simple"><tbody>{trs}</tbody></table></section>')
 
     left = [c for c in out.get("candidates") or [] if c.get("status") != "used"]

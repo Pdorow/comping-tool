@@ -493,6 +493,10 @@ def plain_run(out: dict) -> dict:
     res: dict = {}
     for k in ("escalation_reasons", "flags", "notes", "assumptions", "grade_reasons"):
         res[k] = [P(t) for t in out.get(k) or [] if isinstance(t, str)]
+    # one "Provisional" line is enough: the status echo repeats the ratings note
+    if any(t.startswith("PROVISIONAL: condition ratings") for t in out.get("notes") or []):
+        res["notes"] = [x for x in res["notes"]
+                        if not str(x["detail"]).startswith("status needs_review: PROVISIONAL")]
     for k in ("arv_reason", "market_as_is_reason", "investor_mao_reason"):
         if out.get(k):
             res[k] = P(out[k])
@@ -565,12 +569,15 @@ def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
     weak = [nm(c) for c in comps if c.get("rating_status") not in ("listing_text", "assessor_prior")
             and c.get("condition_confidence") in ("inferred_weak", "none")]
     if guessed:
+        src = rated_from([c.get("rating_status") for c in comps
+                          if c.get("rating_status") in ("listing_text", "assessor_prior")],
+                         len(guessed))
         if len(guessed) <= 2:
-            why.append(f"{_join(guessed)} {'is' if len(guessed) == 1 else 'are'} rated only from "
-                       "records, not photos")
+            why.append(f"{_join(guessed)} {'is' if len(guessed) == 1 else 'are'} rated only "
+                       f"{src}, not photos")
             fix.append(f"rating {_join(guessed)} yourself")
         else:
-            why.append(f"{len(guessed)} comps are rated only from records, not photos")
+            why.append(f"{len(guessed)} comps are rated only {src}, not photos")
             fix.append("rating those comps yourself under Comps used")
     elif weak or any(r.startswith("R23") for r in reasons):
         why.append("some comp conditions are weak guesses")
@@ -610,3 +617,15 @@ def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
         f = fix[0]
         s += f" {f[0].upper() + f[1:]} would raise it."
     return s
+
+
+def rated_from(statuses: list, n: int) -> str:
+    """Where a guessed condition came from, in words: 'from its listing description'."""
+    kinds = set(statuses)
+    if kinds == {"listing_text"}:
+        return "from its listing description" if n == 1 else "from their listing descriptions"
+    if kinds == {"assessor_prior"}:
+        return "from the assessor record"
+    if kinds == {"assumed_typical"}:
+        return "as typical, with nothing on record"
+    return "from listing descriptions or public records"

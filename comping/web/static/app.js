@@ -123,7 +123,7 @@
       (d.plain || {}).confidence ? h("p", { class: "conf-why" }, d.plain.confidence.text) : null,
       rangePlot(b),
       out.provisional ? h("p", { class: "note" }, h("strong", {}, "Provisional. "),
-        guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated from records, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
+        guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated ${ratedFrom(b.comps, guessed.length)}, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
           : "Some sales were rated from their listing description, not photos.") : null,
       (mb.other || out.investor_mao) ? h("div", { class: "also" },
         mb.other ? h("div", {}, h("span", {}, mb.other[0]), h("strong", {}, usd(mb.other[1].point))) : null,
@@ -319,6 +319,13 @@
           p && p.detail ? h("details", { class: "more" }, h("summary", {}, "Technical detail"), h("p", {}, p.detail)) : null) : null);
     }));
   }
+  function ratedFrom(comps, n) {
+    const k = new Set(comps.map((c) => c.rating_status).filter((x) => /listing_text|assessor_prior|assumed_typical/.test(x || "")));
+    if (k.size === 1 && k.has("listing_text")) return n === 1 ? "from its listing description" : "from their listing descriptions";
+    if (k.size === 1 && k.has("assessor_prior")) return "from the assessor record";
+    if (k.size === 1 && k.has("assumed_typical")) return "as typical, with nothing on record";
+    return "from listing descriptions or public records";
+  }
   function rateName(r) {
     const m = /^cond:(C[1-6])->(C[1-6])$/.exec(String(r.line || ""));
     return m ? `Finish level, ${COND[m[1]]} to ${COND[m[2]].toLowerCase()}` : lineName(r.line);
@@ -334,7 +341,9 @@
   function worthTab(d) {
     const rates = (d.run.rates_used || []), used = rates.filter((r) => r.used && r.value != null);
     if (!used.length) return h("p", { class: "empty" }, "No feature needed adjusting on this run.");
-    return h("div", {}, h("p", { class: "hint" }, "Measured for this house from the area's own recent sales, not from a fixed price sheet."),
+    const sub = used.some((r) => !r.n) ? "Measured from the area's own recent sales where they show it; the rest are typical figures, marked as such."
+      : "Measured for this house from the area's own recent sales, not from a fixed price sheet.";
+    return h("div", {}, h("p", { class: "hint" }, sub),
       h("ul", { class: "list" }, used.map((r) => h("li", { class: "row" }, h("div", { class: "row-main static" },
         h("span", { class: "name" }, rateName(r)),
         h("span", { class: "meta" }, r.n ? `From ${num(r.n)} area sales` : r.source === "default" ? "Typical figure, not measured here" : r.is_fallback ? "From the fallback sheet" : ""),

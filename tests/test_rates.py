@@ -401,3 +401,20 @@ def test_ordinary_trend_is_unchanged_and_has_a_year_over_year_check():
     t = time_trend(sales, eff)
     assert abs(t["rate_pct_per_month"] - 0.4) < 0.15 and not t.get("capped")
     assert abs(t["yoy_rate_pct_per_month"] - 0.4) < 0.3
+
+
+def test_a_few_sales_without_year_built_do_not_switch_the_controls_off():
+    from comping.compute.rates import time_trend
+    eff, sales = _trend_sales(0.3, mix_shift=2.5)
+    for s in sales[:10]:                       # about 6% lack year built
+        s.pop("year_built")
+    t = time_trend(sales, eff)
+    assert "year built" in t["method"] and t["control_rows_dropped"] == 10
+    assert t["n"] == len(sales) - 10
+    without = time_trend([{k: v for k, v in s.items() if k != "year_built"} for s in sales], eff)
+    assert abs(t["rate_pct_per_month"] - 0.3) < 0.3
+    assert abs(t["rate_pct_per_month"] - 0.3) < abs(without["rate_pct_per_month"] - 0.3) / 2
+    for s in sales[:40]:                       # 25% lack it: control dropped, all rows kept
+        s.pop("year_built", None)
+    t2 = time_trend(sales, eff)
+    assert "year built" not in t2["method"] and t2["n"] == len(sales)

@@ -305,6 +305,8 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
      lambda m, c: f"{c.get('names', {}).get(m.group(1), 'A comp')}: the photo rating failed"),
     (re.compile(r"^(\S+): human-reviewed rating applied"),
      lambda m, c: f"{c.get('names', {}).get(m.group(1), 'A comp')}: your condition rating is used"),
+    (re.compile(r"^range widened past the adjusted comps"),
+     lambda m, c: "The range is wider than the comps alone suggest, to allow for the guesses above"),
     (re.compile(r"^range extends past the adjusted comps"),
      lambda m, c: "The range was widened to include the value"),
     (re.compile(r"^R21 subject interior not seen: grade capped"),

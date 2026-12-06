@@ -283,7 +283,8 @@
       info.remarks ? h("details", { class: "more" }, h("summary", {}, "Listing description"), h("p", {}, info.remarks)) : null);
   }
   function tidy(note) {
-    return String(note || "").replace(/\s*\(linear\)/, "").replace(/(\d+\.\d{3,})/g, (m) => String(Math.round(Number(m) * 100) / 100))
+    return String(note || "").replace(/\s*\(linear\)/, "")
+      .replace(/\b(C[1-6])\s*->\s*(C[1-6])\b/g, (m, a, b) => `${COND[a]} to ${(COND[b] || b).toLowerCase()}`).replace(/(\d+\.\d{3,})/g, (m) => String(Math.round(Number(m) * 100) / 100))
       .replace(/%\/mo\b/g, "% a month").replace(/\bmo\b/g, "months").replace(/\bsf\b/g, "sq ft").replace(/ @ (\d)/g, " at $$$1").replace(/ x /g, " × ");
   }
   function compsTab(d, b) {
@@ -318,10 +319,16 @@
           p && p.detail ? h("details", { class: "more" }, h("summary", {}, "Technical detail"), h("p", {}, p.detail)) : null) : null);
     }));
   }
+  function rateName(r) {
+    const m = /^cond:(C[1-6])->(C[1-6])$/.exec(String(r.line || ""));
+    return m ? `Finish level, ${COND[m[1]]} to ${COND[m[2]].toLowerCase()}` : lineName(r.line);
+  }
   function rateText(r) {
     const u = String(r.unit || "");
+    if (u === "pct" && String(r.line || "").startsWith("cond:")) return `${Number(r.value)}% of price`;
+    if (u.startsWith("pct") && /mo/.test(u) && Math.abs(Number(r.value)) < 0.005) return "Flat, no measurable change";
     if (u.startsWith("pct")) return Number(r.value).toFixed(2) + "% " + u.replace(/^pct_?/, "").replace(/_/g, " ").replace(/^per /, "a ").replace("of value", "of value each");
-    if (/usd|dollar/.test(u)) return usd(r.value) + " " + u.replace(/usd_?/, "").replace(/_/g, " ").replace(/^per /, "a ");
+    if (/usd|dollar/.test(u)) return usd(r.value) + " " + u.replace(/usd_?/, "").replace(/_/g, " ").replace(/^per /, "a ").replace(/\bsf\b/, "sq ft");
     return `${Number(r.value).toLocaleString("en-US", { maximumFractionDigits: 3 })} ${u.replace(/_/g, " ")}`;
   }
   function worthTab(d) {
@@ -329,8 +336,8 @@
     if (!used.length) return h("p", { class: "empty" }, "No feature needed adjusting on this run.");
     return h("div", {}, h("p", { class: "hint" }, "Measured for this house from the area's own recent sales, not from a fixed price sheet."),
       h("ul", { class: "list" }, used.map((r) => h("li", { class: "row" }, h("div", { class: "row-main static" },
-        h("span", { class: "name" }, lineName(r.line)),
-        h("span", { class: "meta" }, r.n ? `From ${num(r.n)} area sales` : r.is_fallback ? "From the fallback sheet" : ""),
+        h("span", { class: "name" }, rateName(r)),
+        h("span", { class: "meta" }, r.n ? `From ${num(r.n)} area sales` : r.source === "default" ? "Typical figure, not measured here" : r.is_fallback ? "From the fallback sheet" : ""),
         h("span", { class: "num" }, h("strong", {}, rateText(r)))),
         r.basis ? h("details", { class: "more" }, h("summary", {}, "Technical detail"), h("p", {}, r.basis)) : null))));
   }

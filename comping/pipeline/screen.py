@@ -17,6 +17,8 @@ from comping.models import CONDITIONS, Comp, Subject
 DISTRESSED = {"reo", "short_sale", "estate"}
 FALLBACK_STATUSES = {"listing_text", "assessor_prior", "assumed_typical"}   # no-photo condition ratings
 GLA_BAND = 0.25          # R5
+LENIENT_GLA_BAND = 0.35  # best effort: same-type comps when fewer than 3 qualify at 25%
+LENIENT_MIN_SAME = 3
 SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
 REJECT_AGE_MONTHS = 24   # older -> rejected
 MIN_SAME_ATTACHMENT = 3  # fewer same-type comps: the attachment type is rare
@@ -52,7 +54,8 @@ def _r2(comp: Comp) -> Optional[str]:
 def screen_one(comp: Comp, subject: Subject, premise: str,
                effective_date: date, *,
                support_age_months: float = SUPPORT_AGE_MONTHS,
-               lenient: bool = False) -> tuple[str, Optional[str]]:
+               lenient: bool = False,
+               gla_band: float = GLA_BAND) -> tuple[str, Optional[str]]:
     """lenient (best-effort runs): weak or assumed condition evidence, a
     condition more than one step away and unknown non-size facts no longer
     keep a comp out; the run adjusts, flags and down-weights instead."""
@@ -98,8 +101,8 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     cg = comp.characteristics.gla_sf
     if sg is None or cg is None:
         support.append("R5 GLA unknown, cannot check the +/-25% band")
-    elif sg > 0 and abs(cg - sg) / sg > GLA_BAND:
-        support.append(f"R5 GLA {cg:g} sf is outside +/-25% of the subject's {sg:g} sf")
+    elif sg > 0 and abs(cg - sg) / sg > gla_band:
+        support.append(f"R5 GLA {cg:g} sf is outside +/-{gla_band:.0%} of the subject's {sg:g} sf")
     # condition at sale
     if comp.condition is None:
         if premise == "arv":
@@ -171,14 +174,26 @@ def screen(candidates: list[Comp], subject: Subject, premise: str,
     from comping.pipeline.rank import attachment_mismatch
     out = [(c, *screen_one(c, subject, premise, effective_date, lenient=lenient)) for c in candidates]
     sa = subject.valued_characteristics(premise).attachment
-    if sa not in ("detached", "zero_lot_line"):
+    typed = sa in ("detached", "zero_lot_line")
+
+    def kin(c: Comp) -> bool:
+        return (not typed) or c.characteristics.attachment == sa
+
+    if not typed:
+        if lenient and sum(1 for _, s, _ in out if s == "used") < LENIENT_MIN_SAME:
+            out = _widen_gla(out, subject, premise, effective_date, kin, SUPPORT_AGE_MONTHS)
         return out
     same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
+    age = SUPPORT_AGE_MONTHS
     if same < MIN_SAME_ATTACHMENT:
+        age = RARE_TYPE_AGE_MONTHS
         out = [(c, *screen_one(c, subject, premise, effective_date,
                                support_age_months=RARE_TYPE_AGE_MONTHS, lenient=lenient))
                if c.characteristics.attachment == sa and s != "used" else (c, s, r)
                for c, s, r in out]
+        same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
+    if lenient and same < LENIENT_MIN_SAME:
+        out = _widen_gla(out, subject, premise, effective_date, kin, age)
         same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
     if same < MIN_SAME_ATTACHMENT:
         return out
@@ -186,3 +201,20 @@ def screen(candidates: list[Comp], subject: Subject, premise: str,
              f"subject's {sa} ({same} eligible {sa} comps)")
             if s == "used" and attachment_mismatch(c, subject, premise) else (c, s, r)
             for c, s, r in out]
+
+
+def _widen_gla(out, subject: Subject, premise: str, effective_date: date, kin, age):
+    """Best effort only: too few comps of the subject's own kind qualify, so
+    same-kind comps held back by size alone are screened again with the wider
+    LENIENT_GLA_BAND. The GLA line then adjusts the size difference; the run
+    flags it. Other-kind comps are never widened."""
+    res = []
+    for c, s, r in out:
+        if s == "support_only" and kin(c) and (r or "").startswith("R5 GLA") and "; " not in r:
+            s2, r2 = screen_one(c, subject, premise, effective_date, support_age_months=age,
+                                lenient=True, gla_band=LENIENT_GLA_BAND)
+            if s2 == "used":
+                res.append((c, s2, r2))
+                continue
+        res.append((c, s, r))
+    return res

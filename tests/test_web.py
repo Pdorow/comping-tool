@@ -237,3 +237,37 @@ def test_after_repair_plan_is_saved_as_the_scope():
     assert extra["rehab_scope"] == {"notes": "new kitchen, two baths"}
     assert web.extra_to_facts(extra)["scope_notes"] == "new kitchen, two baths"
     assert "rehab_scope" not in web.facts_to_extra({"scope_notes": ""}, extra)
+
+
+def test_rating_questions_put_same_type_and_nearest_sales_first():
+    from comping.web.needs import build_needs
+    prior = "condition from the assessor prior only (no listing evidence): support only for ARV"
+    cand = lambda cid, att, mi, price=300000: {  # noqa: E731
+        "comp_id": cid, "address": f"{cid} St, Elkhorn, WI", "distance_mi": mi,
+        "closing_date": "2025-06-18", "sale_price": price,
+        "characteristics": {"attachment": att}}
+    deal = {"subject": {"characteristics": {"attachment": "zero_lot_line"}},
+            "candidates": [cand("far-detached", "detached", 0.05), cand("far-twin", "zero_lot_line", 0.4),
+                           cand("near-twin", "zero_lot_line", 0.11, 307000)]}
+    out = {"status": "needs_human",
+           "escalation_reasons": ["R1 only 0 comp(s) survive screening for the arv premise"],
+           "candidates": [{"comp_id": c["comp_id"], "address": c["address"], "reason": prior}
+                          for c in deal["candidates"]]}
+    needs = build_needs(out, deal, {}, has_capture=True, premise="arv")
+    assert [n["comp_id"] for n in needs if n["kind"] == "rate"] == ["near-twin", "far-twin",
+                                                                   "far-detached"]
+    first = next(n for n in needs if n["kind"] == "rate")
+    assert first["sale"] == "Twin home, 0.11 mi away, sold Jun 2025 for $307,000"
+
+
+def test_needs_ask_for_todays_condition_alongside_a_missing_fact():
+    from comping.web.needs import build_needs
+    out = {"status": "needs_human", "escalation_reasons": [
+        "subject gate: subject finished basement sf unknown for the as_is premise "
+        "(every grid line needs the subject's value)"], "candidates": []}
+    needs = build_needs(out, {"subject": {"condition": None}}, {}, has_capture=True,
+                        premise="as_is")
+    assert [n["kind"] for n in needs] == ["fact", "condition_now"]
+    known = build_needs(out, {"subject": {"condition": "C4"}}, {}, has_capture=True,
+                        premise="as_is")
+    assert [n["kind"] for n in known] == ["fact"]

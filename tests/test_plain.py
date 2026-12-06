@@ -93,7 +93,7 @@ def test_before_after_examples():
         'Rated "Updated, move-in ready"; there is no measured price step from there to '
         '"Fully remodeled" yet.')
     assert plain("R5 GLA 1900 sf is outside +/-25% of the subject's 1344 sf", split=True) == (
-        "1,900 sf is too far from this house's 1,344 sf.")
+        "At 1,900 sq ft, too far in size from this house's 1,344 sq ft.")
     assert plain("subject gate: subject garage stalls unknown for the arv premise (every grid line "
                  "needs the subject's value)") == (
         "This house's number of garage stalls is not known. Fill it in under House facts.")

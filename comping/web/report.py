@@ -104,6 +104,8 @@ def _rate_text(r: dict) -> str:
     u, v = str(r.get("unit") or ""), r.get("value")
     if v is None:
         return "–"
+    if u.startswith("pct") and abs(float(v)) < 0.005 and "mo" in u:
+        return "Flat, no measurable change"
     if u.startswith("pct"):
         return f"{float(v):.2f}% " + u.replace("pct_", "").replace("_", " ").replace("per ", "a ")
     if "usd" in u:
@@ -136,7 +138,7 @@ def _grid(subject_ch: dict, subject_x: dict, comps: list[dict], facts: dict, tot
 
     lines = [{_line_key(ln.get("line")): ln for ln in (c.get("lines") or [])} for c in comps]
     row("Sold price", "", [(_usd(c.get("sale_price")), "") for c in comps])
-    row("Under contract", "", [(_day(c.get("contract_date")) + (" (est.)" if c.get(
+    row("Under contract", "", [(_day(c.get("contract_date")) + (" (estimated)" if c.get(
         "contract_date_estimated") else ""), _signed((lines[i].get("time") or {}).get("amount")))
         for i, c in enumerate(comps)])
     row("Distance", "", [(f'{c["distance_mi"]:.2f} mi' if c.get("distance_mi") is not None
@@ -162,7 +164,7 @@ def _grid(subject_ch: dict, subject_x: dict, comps: list[dict], facts: dict, tot
     for k in extra:
         row(LINE.get(k, k.replace("_", " ").capitalize()), "",
             [("", _signed((ls.get(k) or {}).get("amount"))) for ls in lines])
-    row("Total adjustments", "", [(f'{(c.get("gross_pct") or 0) * 100:.1f}% gross',
+    row("Total adjustments", "", [(f'{(c.get("gross_pct") or 0) * 100:.1f}% of price',
                                    _signed(c.get("net")) or "$0") for c in comps], "sum")
     row("Adjusted to this house", "", [("", f"<strong>{_usd(c.get('adjusted'))}</strong>")
                                        for c in comps], "total")
@@ -200,10 +202,14 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
         label, b = mb
         finish = f", finished as {COND.get(target, target)}" if premise == "arv" and target else ""
         conf = CONFIDENCE.get(b.get("grade") or "", "Not graded")
-        why = P.get("confidence_line") or ""
-        prov = ('<p class="flag"><strong>Provisional.</strong> Some comps were rated from their '
-                "listing description because photos were not available.</p>"
-                if out.get("provisional") else "")
+        why = for_paper((P.get("confidence") or {}).get("text") or "")
+        guessed = [_street(c.get("address")) for c in b.get("comps") or []
+                   if c.get("rating_status") in ("listing_text", "assessor_prior")]
+        who = (_join(guessed) + (" was" if len(guessed) == 1 else " were")) if guessed \
+            else "Some sales were"
+        prov = ('<p class="flag"><strong>Provisional.</strong> '
+                f"{_e(who)} rated from the listing description because photos were not "
+                "available, so the range is wider.</p>" if out.get("provisional") else "")
         mao = out.get("investor_mao") or {}
         side = "".join(f"<div><span>{_e(k)}</span><strong>{_usd(v)}</strong></div>" for k, v in [
             ("Most to pay for a flip", mao.get("flip")),
@@ -215,7 +221,8 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
 <div class="conf"><p><strong>{_e(conf)} confidence</strong>, from {b.get('n_comps')} comps</p>
 <p>{_e(why)}</p>{prov}<div class="side">{side}</div></div></section>""")
     else:
-        reasons = "".join(f"<li>{_e(plain(r, ctx))}</li>" for r in out.get("escalation_reasons") or [])
+        reasons = "".join(f"<li>{_e(for_paper(plain(r, ctx)))}</li>"
+                          for r in out.get("escalation_reasons") or [])
         parts.append('<section class="value none"><div><p class="label">No value yet</p>'
                      '<p class="range">The tool stopped instead of guessing.</p>'
                      f"<ul>{reasons}</ul></div></section>")
@@ -234,7 +241,7 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
                     for ln in c.get("lines") or []]
             w = plain_weight(c.get("weight_reason")) if c.get("weight_reason") else ""
             notes.append(f"<li><strong>Comp {i + 1}, {_e(_street(c.get('address')))}.</strong> "
-                         f"{_e('; '.join(bits)) if bits else 'No adjustments.'} {_e(w)}</li>")
+                         f"{_e('; '.join(bits)) + '.' if bits else 'No adjustments.'} {_e(w)}</li>")
         parts.append('<section class="block"><h2>How each comp was adjusted</h2>'
                      f'<ol class="plainlist">{"".join(notes)}</ol></section>')
 
@@ -253,12 +260,15 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
     if left:
         pc = P.get("candidates") or {}
         trs = "".join(f"<tr><td>{_e(_street(c.get('address')) or 'Unnamed sale')}</td><td>"
-                      f"{_e((pc.get(c.get('comp_id')) or {}).get('text') or plain(c.get('reason'), ctx))}"
+                      f"{_e(for_paper((pc.get(c.get('comp_id')) or {}).get('text') or plain(c.get('reason'), ctx)))}"
                       "</td></tr>" for c in left)
         parts.append(f'<section class="block"><h2>Sales looked at and left out ({len(left)})</h2>'
                      f'<table class="simple"><tbody>{trs}</tbody></table></section>')
 
-    items = [x.get("text") for k in ("flags", "notes", "assumptions") for x in P.get(k) or []]
+    items = [for_paper(x.get("text")) for k in ("flags", "notes", "assumptions")
+             for x in P.get(k) or []]
+    # the provisional flag above already says it; drop the repeats
+    items = [t for t in items if t and not (mb and out.get("provisional") and t.startswith("Provisional"))]
     cov = (payload.get("coverage") or {}).get("note")
     if items or cov:
         lis = "".join(f"<li>{_e(t)}</li>" for t in _collapse(items))
@@ -275,6 +285,35 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
             '<span>In the print window, choose "Save as PDF".</span></div>'
             f'<main class="sheet">{"".join(parts)}</main>'
             '<script src="/static/report.js"></script></body></html>')
+
+
+UI_SENTENCE = re.compile(r"[^.]*\b(Set condition|under House facts|under Comps used|under Left out|"
+                         r"check the list under|listed under|Fill it in)\b[^.]*\.\s*")
+INTERNAL_FACTS = ("after-repair facts", "rehab scope", "finished condition")
+
+
+def _join(xs: list) -> str:
+    xs = [x for x in xs if x]
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1] if xs else ""
+
+
+def for_paper(text: Any) -> str:
+    """The interface's wording made fit for a printed report: no instructions
+    about buttons on the page, and the owner in the third person."""
+    t = re.sub(r"Rating those comps yourself under Comps used would raise it",
+               "Confirming those comps' condition would raise it", str(text or ""))
+    t = re.sub(r"Rating (.+?) yourself would raise it", r"Confirming the condition of \1 would raise it", t)
+    t = UI_SENTENCE.sub("", t).strip()
+    t = re.sub(r"\(listed under [^)]*\)", "", t)
+    m = re.match(r"^Your numbers are used for (.+); the rest come from public records\.?$", t)
+    if m:
+        keep = [x for x in re.split(r", | and ", m.group(1)) if x not in INTERNAL_FACTS]
+        t = f"The owner supplied: {_join(keep)}. The rest come from public records."
+    t = re.sub(r"\bUsing your\b", "Using the owner's", t)
+    t = re.sub(r"\byour condition rating\b", "the owner's condition rating", t)
+    t = re.sub(r"\byour\b", "the owner's", t)
+    t = re.sub(r"\byourself\b", "", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
 
 
 def _tidy(note: Any) -> str:

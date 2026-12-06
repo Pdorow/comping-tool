@@ -198,3 +198,9 @@ legend { font-weight: 600; padding: 0; margin-bottom: .6rem; }
   td, th { padding-right: .5rem; }
   .hide-s { display: none; }
 }
+
+details.orig { display: inline; margin-left: .35rem; }
+details.orig summary { display: inline; cursor: pointer; font-size: var(--step--1); color: var(--muted); text-decoration: underline dotted; list-style: none; }
+details.orig summary::-webkit-details-marker { display: none; }
+details.orig[open] { display: block; margin: .3rem 0 0; }
+details.orig > span { display: block; margin-top: .25rem; font: 400 var(--step--1)/1.5 ui-monospace, Menlo, monospace; color: var(--muted); }

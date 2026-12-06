@@ -1,0 +1,142 @@
+"""Local web interface: facts mapping, job steps, and the local-only guards."""
+import io
+import json
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+import yaml
+
+from comping.web import server as web
+
+
+def test_facts_round_trip_keeps_unknown_keys():
+    existing = {"subject": {"characteristics": {"gla_sf": 1418, "lot_acres": 0.14},
+                            "fact_notes": {"year_built": "owner-stated"}},
+                "purpose_note": "keep me"}
+    facts = {"gla_sf": "1,344", "beds": "2", "baths_full": "2", "bsmt_finished_sf": "600",
+             "garage_stalls": "2", "garage_type": "attached", "attachment": "zero_lot_line",
+             "year_built": "1996", "interior_seen": True, "target_condition": "C2",
+             "mao": {"rehab_usd": "$48,000", "selling_cost_pct": "7"}}
+    extra = web.facts_to_extra(facts, existing)
+    ch = extra["subject"]["characteristics"]
+    assert ch["gla_sf"] == 1344.0 and ch["beds"] == 2 and ch["lot_acres"] == 0.14
+    assert ch["attachment"] == "zero_lot_line"
+    assert extra["subject"]["fact_notes"] == {"year_built": "owner-stated"}
+    assert extra["purpose_note"] == "keep me" and extra["interior_seen"] is True
+    assert extra["mao"] == {"rehab_usd": 48000.0, "selling_cost_pct": 0.07}
+    assert extra["rehab_scope"]["budget_usd"] == 48000.0
+    back = web.extra_to_facts(extra)
+    assert back["gla_sf"] == 1344.0 and back["mao"]["selling_cost_pct"] == 7.0
+    # a blank field hands the fact back to the records
+    cleared = web.facts_to_extra({**facts, "gla_sf": ""}, extra)
+    assert "gla_sf" not in cleared["subject"]["characteristics"]
+
+
+@pytest.mark.parametrize("facts", [{"beds": "two"}, {"gla_sf": "-5"}, {"condition": "C9"},
+                                   {"attachment": "castle"}])
+def test_bad_facts_are_refused(facts):
+    with pytest.raises(web.BadRequest):
+        web.facts_to_extra(facts)
+
+
+class FakeProc:
+    def __init__(self, out="", err="", code=0):
+        self.stdout, self.stderr, self._code = io.StringIO(out), io.StringIO(err), code
+
+    def wait(self):
+        return self._code
+
+    def terminate(self):
+        pass
+
+
+def _app(tmp_path, results):
+    calls = []
+
+    def spawn(argv, **kw):
+        calls.append(argv)
+        return results[len(calls) - 1]
+    app = web.App(tmp_path / "deals", tmp_path / "data", cwd=tmp_path, spawn=spawn)
+    return app, calls
+
+
+def _wait(job):
+    for _ in range(200):
+        if job.state != "running":
+            return
+        threading.Event().wait(0.02)
+    raise AssertionError("job did not finish")
+
+
+def test_new_house_runs_capture_rebuild_run(tmp_path):
+    run_out = json.dumps({"run_id": "abc123", "status": "needs_human",
+                          "escalation_reasons": ["R1 too few comps"]})
+    app, calls = _app(tmp_path, [FakeProc("searching\n"), FakeProc("assessor ok\n"),
+                                 FakeProc(run_out)])
+    slug = app.create({"address": "437 Patricia St, Elkhorn, WI", "premise": "arv",
+                       "facts": {"target_condition": "C2", "beds": 2}})["slug"]
+    assert slug == "437-patricia-st-elkhorn-wi"
+    job = app.jobs[slug]
+    _wait(job)
+    assert job.state == "done" and job.run_id == "abc123"
+    assert [c[3:5] for c in calls] == [["capture", "deal"], ["capture", "rebuild"],
+                                      ["run", str(tmp_path / "deals" / slug / "deal.json")]]
+    assert "--address" in calls[0] and "437 Patricia St, Elkhorn, WI" in calls[0]
+    d = tmp_path / "deals" / slug
+    assert yaml.safe_load((d / "extra.yaml").read_text())["target_condition"] == "C2"
+    assert json.loads((d / "ui.json").read_text())["last_run_id"] == "abc123"
+    assert any("needs a person" in ln for ln in job.log)
+
+
+def test_existing_capture_skips_propstream_and_failure_is_reported(tmp_path):
+    app, calls = _app(tmp_path, [FakeProc("rebuild stopped: assessor blocked\n", code=3)])
+    d = tmp_path / "deals" / "1-main-st-madison-wi"
+    d.mkdir(parents=True)
+    (d / "capture.json").write_text("{}")
+    (d / "deal.json").write_text(json.dumps({"subject": {"address": "1 Main St, Madison, WI"},
+                                             "premise": "as_is"}))
+    app.rerun("1-main-st-madison-wi", {"premise": "as_is", "facts": {}})
+    job = app.jobs["1-main-st-madison-wi"]
+    _wait(job)
+    assert len(calls) == 1 and calls[0][3:5] == ["capture", "rebuild"]
+    assert job.state == "failed" and "assessor blocked" in job.error
+
+
+def test_arv_needs_target_condition_and_slugs_are_checked(tmp_path):
+    app, _ = _app(tmp_path, [])
+    with pytest.raises(web.BadRequest):
+        app.create({"address": "9 Oak St, Elkhorn, WI", "premise": "arv", "facts": {}})
+    with pytest.raises(web.BadRequest):
+        app.create({"address": "nowhere", "premise": "as_is", "facts": {}})
+    with pytest.raises(web.BadRequest):
+        app.get_deal("../../etc")
+
+
+def test_server_is_local_only_and_needs_the_token(tmp_path):
+    app, _ = _app(tmp_path, [])
+    srv = web.make_server(app, 0)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert srv.server_address[0] == "127.0.0.1"
+        base = f"http://127.0.0.1:{port}"
+        assert json.load(urllib.request.urlopen(base + "/api/state"))["deals"] == []
+        assert app.token in urllib.request.urlopen(base + "/").read().decode()
+
+        def call(path, headers, data=None):
+            req = urllib.request.Request(base + path, data=data, headers=headers)
+            try:
+                return urllib.request.urlopen(req).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        assert call("/api/state", {"Host": "evil.example"}) == 403      # DNS rebinding
+        body = json.dumps({"address": "9 Oak St, Elkhorn, WI", "premise": "as_is"}).encode()
+        assert call("/api/deals", {"Content-Type": "application/json"}, body) == 403
+        assert call("/api/deals", {"X-Comping-Token": "wrong"}, body) == 403
+        assert call("/static/../server.py", {}) == 404
+        assert not (tmp_path / "deals").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()

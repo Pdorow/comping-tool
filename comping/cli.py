@@ -7,6 +7,7 @@
   comping apply-review file.yaml
   comping backtest dir/ [--rate]
   comping rates check
+  comping ui [--port 8765]
   comping capture login
   comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
   comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml [--municipality Elkhorn]
@@ -180,6 +181,11 @@ def cmd_capture(args) -> int:
     return runner.deal(args)
 
 
+def cmd_ui(args) -> int:
+    from comping.web.server import serve
+    return serve(args.port, open_browser=not args.no_open, deals_dir=args.deals)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="comping", description="Residential comp analysis "
                                 "(a comp analysis tool)")
@@ -208,6 +214,11 @@ def build_parser() -> argparse.ArgumentParser:
     rt = sub.add_parser("rates", help="starter rate sheet tools")
     rt.add_argument("action", choices=["check"])
     rt.set_defaults(fn=cmd_rates)
+    ui = sub.add_parser("ui", help="open the local browser interface (this computer only)")
+    ui.add_argument("--port", type=int, default=8765)
+    ui.add_argument("--no-open", action="store_true", help="do not open the browser")
+    ui.add_argument("--deals", help="deals folder (default ./deals or COMPING_DEALS_DIR)")
+    ui.set_defaults(fn=cmd_ui)
     cp = sub.add_parser("capture", help="PropStream browser capture")
     cp.add_argument("action", choices=["login", "deal", "rebuild", "twins"],
                     help="rebuild: re-make deal.json from a saved capture, with assessor facts; "

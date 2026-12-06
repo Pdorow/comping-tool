@@ -1,0 +1,574 @@
+"""Local-only web interface: `comping ui`.
+
+A small standard-library HTTP server bound to 127.0.0.1. It serves one page and
+a JSON API over the same commands the CLI has:
+
+  capture deal  (opens the PropStream window; the person signs in by hand)
+  capture rebuild  (adds public assessor facts and the person's own facts)
+  run  (the valuation)
+
+Nothing here types, reads or stores a password, and nothing is reachable from
+another machine: the socket listens on the loopback address only, requests with
+a foreign Host header are refused, and every change needs a per-launch token
+that only the served page knows.
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+STATIC = Path(__file__).parent / "static"
+LOOPBACK = "127.0.0.1"
+DEFAULT_PORT = 8765
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,120}$")
+
+# facts the form manages; everything else already in extra.yaml is kept as it is
+CHAR_FIELDS = {
+    "gla_sf": float, "beds": int, "baths_full": int, "baths_half": int,
+    "bsmt_finished_sf": float, "garage_stalls": int, "year_built": int,
+    "garage_type": str, "attachment": str,
+}
+GARAGE_TYPES = {"attached", "detached", "built_in", "none"}
+ATTACHMENTS = {"detached", "zero_lot_line", "condo"}
+CONDITIONS = {"C1", "C2", "C3", "C4", "C5", "C6"}
+PREMISES = {"as_is", "arv"}
+MAO_FIELDS = ("rehab_usd", "selling_cost_pct", "contingency_pct_of_rehab", "holding_months",
+              "holding_per_month", "buy_closing_usd", "target_profit_pct_of_arv",
+              "assignment_fee_usd")
+MAO_PCT = {"selling_cost_pct", "contingency_pct_of_rehab", "target_profit_pct_of_arv"}
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def slugify(address: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (address or "").lower()).strip("-")
+    return s[:120] or "deal"
+
+
+# ------------------------------------------------------------------ facts
+
+def _num(v: Any, kind: type, name: str) -> Any:
+    if v is None or v == "":
+        return None
+    try:
+        f = float(str(v).replace(",", "").replace("$", "").strip())
+    except ValueError:
+        raise BadRequest(f"{name}: '{v}' is not a number")
+    if f < 0:
+        raise BadRequest(f"{name}: cannot be negative")
+    return int(round(f)) if kind is int else f
+
+
+def facts_to_extra(facts: dict, existing: Optional[dict] = None) -> dict:
+    """Form facts -> extra.yaml mapping. A blank field removes the user's value,
+    so the tool goes back to what the records say. Unknown keys already in the
+    file are kept."""
+    extra = dict(existing or {})
+    subj = dict(extra.get("subject") or {})
+    ch = dict(subj.get("characteristics") or {})
+    for k, kind in CHAR_FIELDS.items():
+        v = facts.get(k)
+        if kind is str:
+            v = (v or "").strip() or None
+            allowed = GARAGE_TYPES if k == "garage_type" else ATTACHMENTS
+            if v is not None and v not in allowed:
+                raise BadRequest(f"{k}: '{v}' is not one of {sorted(allowed)}")
+        else:
+            v = _num(v, kind, k)
+        if v is None:
+            ch.pop(k, None)
+        else:
+            ch[k] = v
+    if ch:
+        subj["characteristics"] = ch
+    else:
+        subj.pop("characteristics", None)
+    if subj:
+        extra["subject"] = subj
+    else:
+        extra.pop("subject", None)
+
+    seen = bool(facts.get("interior_seen"))
+    extra["interior_seen"] = seen
+    for k in ("condition", "target_condition"):
+        v = (facts.get(k) or "").strip() or None
+        if v is not None and v not in CONDITIONS:
+            raise BadRequest(f"{k}: '{v}' is not C1 to C6")
+        if v is None:
+            extra.pop(k, None)
+        else:
+            extra[k] = v
+    if extra.get("condition"):
+        extra.setdefault("condition_confidence", "photos" if seen else "inferred_weak")
+    else:
+        extra.pop("condition_confidence", None)
+
+    mao_in = facts.get("mao") or {}
+    mao: dict = {}
+    for k in MAO_FIELDS:
+        v = _num(mao_in.get(k), float, k)
+        if v is not None:
+            mao[k] = v / 100.0 if k in MAO_PCT else v
+    if mao:
+        extra["mao"] = mao
+        scope = dict(extra.get("rehab_scope") or {})
+        if "rehab_usd" in mao:
+            scope["budget_usd"] = mao["rehab_usd"]
+            extra["rehab_scope"] = scope
+    else:
+        extra.pop("mao", None)
+    return extra
+
+
+def extra_to_facts(extra: dict) -> dict:
+    ch = ((extra.get("subject") or {}).get("characteristics") or {})
+    facts: dict = {k: ch.get(k) for k in CHAR_FIELDS}
+    facts["interior_seen"] = bool(extra.get("interior_seen"))
+    facts["condition"] = extra.get("condition")
+    facts["target_condition"] = extra.get("target_condition")
+    mao = extra.get("mao") or {}
+    facts["mao"] = {k: (round(mao[k] * 100, 4) if k in MAO_PCT else mao[k])
+                    for k in MAO_FIELDS if mao.get(k) is not None}
+    return facts
+
+
+# ------------------------------------------------------------------ jobs
+
+class Job:
+    """One deal's background work: a list of CLI steps run one after another."""
+
+    def __init__(self, slug: str, steps: list[dict]):
+        self.slug = slug
+        self.steps = steps                  # {key, label, argv}
+        self.index = 0
+        self.state = "running"              # running / done / failed / cancelled
+        self.error: Optional[str] = None
+        self.log: list[str] = []
+        self.run_id: Optional[str] = None
+        self.started = time.time()
+        self.finished: Optional[float] = None
+        self.proc: Optional[subprocess.Popen] = None
+        self._lock = threading.Lock()
+
+    def say(self, line: str) -> None:
+        with self._lock:
+            self.log.append(line.rstrip("\n")[:2000])
+            del self.log[:-400]
+
+    def to_dict(self) -> dict:
+        with self._lock:
+            return {
+                "slug": self.slug, "state": self.state, "error": self.error,
+                "step": self.steps[min(self.index, len(self.steps) - 1)]["key"],
+                "steps": [{"key": s["key"], "label": s["label"],
+                           "state": ("done" if i < self.index or self.state == "done"
+                                     else self.state if i == self.index else "waiting")}
+                          for i, s in enumerate(self.steps)],
+                "log": self.log[-120:], "run_id": self.run_id,
+                "seconds": round((self.finished or time.time()) - self.started),
+            }
+
+
+Spawn = Callable[..., subprocess.Popen]
+
+
+class App:
+    def __init__(self, deals_dir: Path, data_dir: Path, *, cwd: Optional[Path] = None,
+                 spawn: Spawn = subprocess.Popen):
+        self.deals_dir = Path(deals_dir).resolve()
+        self.data_dir = Path(data_dir).resolve()
+        self.cwd = Path(cwd).resolve() if cwd else Path.cwd()
+        self.spawn = spawn
+        self.token = secrets.token_urlsafe(24)
+        self.jobs: dict[str, Job] = {}
+        self._lock = threading.Lock()
+
+    # ---- storage
+
+    def _store(self):
+        from comping.store import Store
+        return Store(self.data_dir)
+
+    def deal_dir(self, slug: str) -> Path:
+        if not SLUG_RE.match(slug or ""):
+            raise BadRequest("unknown deal")
+        return self.deals_dir / slug
+
+    @staticmethod
+    def _read_json(p: Path) -> Optional[dict]:
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def _read_extra(self, d: Path) -> dict:
+        import yaml
+        p = d / "extra.yaml"
+        if not p.exists():
+            return {}
+        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_extra(self, d: Path, extra: dict) -> None:
+        import yaml
+        (d / "extra.yaml").write_text(yaml.safe_dump(extra, sort_keys=False), encoding="utf-8")
+
+    def _meta(self, d: Path) -> dict:
+        meta = self._read_json(d / "ui.json") or {}
+        if not meta.get("address") or not meta.get("premise"):
+            deal = self._read_json(d / "deal.json") or {}
+            meta.setdefault("address", (deal.get("subject") or {}).get("address") or d.name)
+            meta.setdefault("premise", deal.get("premise") or "as_is")
+            meta.setdefault("purpose", deal.get("purpose") or "offer")
+        meta.setdefault("purpose", "offer")
+        return meta
+
+    def _save_meta(self, d: Path, meta: dict) -> None:
+        (d / "ui.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+
+    # ---- reading
+
+    @staticmethod
+    def _run_summary(run: Optional[dict]) -> Optional[dict]:
+        if not run:
+            return None
+        out = run.get("output") or {}
+        block = out.get("arv") if (out.get("premise") or run.get("premise")) == "arv" \
+            else out.get("market_as_is")
+        block = block or out.get("arv") or out.get("market_as_is") or {}
+        return {"run_id": run.get("run_id"), "status": run.get("status"),
+                "created_at": run.get("created_at"),
+                "premise": out.get("premise") or run.get("premise"),
+                "grade": block.get("grade") or run.get("confidence"),
+                "point": block.get("point"), "low": block.get("low"), "high": block.get("high"),
+                "provisional": bool(out.get("provisional"))}
+
+    def _last_run(self, d: Path, meta: dict, store) -> Optional[dict]:
+        rid = meta.get("last_run_id")
+        run = store.get_run(rid) if rid else None
+        if run is None:
+            addr = (meta.get("address") or "").strip().lower()
+            for r in store.list_runs():           # newest first
+                if addr and (r.get("subject_address") or "").strip().lower() == addr:
+                    run = store.get_run(r["run_id"])
+                    break
+        return run
+
+    def list_deals(self) -> list[dict]:
+        rows = []
+        if not self.deals_dir.exists():
+            return rows
+        store = self._store()
+        try:
+            for d in sorted(self.deals_dir.iterdir()):
+                if not d.is_dir() or not SLUG_RE.match(d.name):
+                    continue
+                if not any((d / f).exists() for f in ("ui.json", "deal.json", "capture.json")):
+                    continue
+                meta = self._meta(d)
+                job = self.jobs.get(d.name)
+                rows.append({
+                    "slug": d.name, "address": meta["address"], "premise": meta["premise"],
+                    "has_capture": (d / "capture.json").exists(),
+                    "run": self._run_summary(self._last_run(d, meta, store)),
+                    "job": job.to_dict()["state"] if job else None,
+                    "updated": max((p.stat().st_mtime for p in d.iterdir() if p.is_file()),
+                                   default=0),
+                })
+        finally:
+            store.close()
+        rows.sort(key=lambda r: -r["updated"])
+        return rows
+
+    def get_deal(self, slug: str) -> dict:
+        d = self.deal_dir(slug)
+        if not d.is_dir():
+            raise BadRequest("unknown deal")
+        meta = self._meta(d)
+        deal = self._read_json(d / "deal.json") or {}
+        store = self._store()
+        try:
+            run = self._last_run(d, meta, store)
+        finally:
+            store.close()
+        job = self.jobs.get(slug)
+        subj = deal.get("subject") or {}
+        return {
+            "slug": slug, "address": meta["address"], "premise": meta["premise"],
+            "has_capture": (d / "capture.json").exists(),
+            "facts": extra_to_facts(self._read_extra(d)),
+            "subject": {"characteristics": subj.get("characteristics") or {},
+                        "condition": subj.get("condition"),
+                        "target_condition": subj.get("target_condition")},
+            "fact_sources": deal.get("subject_fact_sources") or {},
+            "record_differences": deal.get("subject_record_differences") or [],
+            "coverage": deal.get("fact_sources"),
+            "counts": {"candidates": len(deal.get("candidates") or []),
+                       "area_sales": len(deal.get("area_sales") or []),
+                       "area_sales_rejected": len(deal.get("area_sales_rejected") or [])},
+            "run": (run or {}).get("output") if run else None,
+            "run_meta": self._run_summary(run),
+            "job": job.to_dict() if job else None,
+        }
+
+    # ---- writing
+
+    def _argv(self, *args: str) -> list[str]:
+        return [sys.executable, "-m", "comping.cli", *args]
+
+    def save(self, slug: str, body: dict, *, address: Optional[str] = None) -> Path:
+        d = self.deal_dir(slug)
+        premise = body.get("premise") or "as_is"
+        if premise not in PREMISES:
+            raise BadRequest("premise must be as_is or arv")
+        extra = facts_to_extra(body.get("facts") or {}, self._read_extra(d) if d.exists() else {})
+        if premise == "arv" and not extra.get("target_condition"):
+            raise BadRequest("An after-repair value needs the condition the house will be in "
+                             "when the work is done.")
+        d.mkdir(parents=True, exist_ok=True)
+        meta = self._meta(d) if any(d.iterdir()) else {"purpose": "offer"}
+        if address:
+            meta["address"] = address
+        meta["premise"] = premise
+        self._write_extra(d, extra)
+        self._save_meta(d, meta)
+        return d
+
+    def start(self, slug: str, *, capture: bool) -> Job:
+        d = self.deal_dir(slug)
+        meta = self._meta(d)
+        with self._lock:
+            old = self.jobs.get(slug)
+            if old and old.state == "running":
+                raise BadRequest("This house is already running.")
+            if capture and any(j.state == "running" and j.steps[j.index]["key"] == "capture"
+                               for j in self.jobs.values()):
+                raise BadRequest("Another PropStream capture is running. One at a time, so "
+                                 "the site sees a single slow visitor.")
+            common = ["--out", str(d), "--premise", meta["premise"],
+                      "--purpose", meta.get("purpose") or "offer",
+                      "--extra", str(d / "extra.yaml")]
+            steps = []
+            if capture:
+                steps.append({"key": "capture", "label": "Pull sales from PropStream",
+                              "argv": self._argv("capture", "deal", "--address",
+                                                 meta["address"], *common)})
+            steps.append({"key": "rebuild", "label": "Look up public assessor records",
+                          "argv": self._argv("capture", "rebuild", *common)})
+            steps.append({"key": "run", "label": "Value the house",
+                          "argv": self._argv("run", str(d / "deal.json"), "--json")})
+            job = Job(slug, steps)
+            self.jobs[slug] = job
+        threading.Thread(target=self._work, args=(job, d), daemon=True).start()
+        return job
+
+    def _work(self, job: Job, d: Path) -> None:
+        env = dict(os.environ, COMPING_DATA_DIR=str(self.data_dir), PYTHONUNBUFFERED="1")
+        finished_ok = False
+        for i, step in enumerate(job.steps):
+            job.index = i
+            job.say(f"== {step['label']}")
+            quiet = step["key"] == "run"        # its stdout is one JSON document
+            try:
+                proc = self.spawn(step["argv"], cwd=str(self.cwd), env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT if not quiet
+                                  else subprocess.PIPE, text=True, bufsize=1)
+            except OSError as e:
+                job.state, job.error = "failed", f"could not start: {e}"
+                break
+            job.proc = proc
+            captured: list[str] = []
+            for line in proc.stdout:            # type: ignore[union-attr]
+                (captured.append if quiet else job.say)(line)
+            err = proc.stderr.read() if quiet and proc.stderr else ""
+            code = proc.wait()
+            job.proc = None
+            if job.state == "cancelled":
+                break
+            if quiet and code == 0:
+                try:
+                    out = json.loads("".join(captured))
+                    job.run_id = out.get("run_id")
+                    job.say(f"status: {out.get('status')}")
+                    for r in out.get("escalation_reasons") or []:
+                        job.say(f"needs a person: {r}")
+                except ValueError:
+                    code, err = 1, "the run did not return a result"
+            if code != 0:
+                tail = (err or "").strip().splitlines()[-1:] or \
+                    [ln for ln in job.log[-3:] if not ln.startswith("==")][-1:]
+                job.state = "failed"
+                job.error = (tail[0] if tail else f"step stopped with code {code}")[:600]
+                if err:
+                    for ln in err.strip().splitlines()[-15:]:
+                        job.say(ln)
+                break
+        else:
+            finished_ok = True
+        if job.run_id:
+            meta = self._meta(d)
+            meta["last_run_id"] = job.run_id
+            self._save_meta(d, meta)
+        job.finished = time.time()
+        if finished_ok:
+            job.state = "done"
+
+    def cancel(self, slug: str) -> None:
+        job = self.jobs.get(slug)
+        if job and job.state == "running":
+            job.state, job.error = "cancelled", "Stopped."
+            if job.proc:
+                job.proc.terminate()
+
+    # ---- API
+
+    def state(self) -> dict:
+        return {"deals": self.list_deals(),
+                "photo_rating": bool(os.environ.get("ANTHROPIC_API_KEY")),
+                "data_dir": str(self.data_dir), "deals_dir": str(self.deals_dir)}
+
+    def create(self, body: dict) -> dict:
+        address = " ".join(str(body.get("address") or "").split())
+        if len(address) < 6 or "," not in address:
+            raise BadRequest('Enter the full address, like "437 Patricia St, Elkhorn, WI".')
+        slug = slugify(address)
+        d = self.save(slug, body, address=address)
+        self.start(slug, capture=not (d / "capture.json").exists())
+        return {"slug": slug}
+
+    def rerun(self, slug: str, body: dict) -> dict:
+        d = self.deal_dir(slug)
+        if not d.is_dir():
+            raise BadRequest("unknown deal")
+        self.save(slug, body)
+        fresh = bool(body.get("fresh_capture"))
+        self.start(slug, capture=fresh or not (d / "capture.json").exists())
+        return {"slug": slug}
+
+
+# ------------------------------------------------------------------ HTTP
+
+def make_handler(app: App, port_ref: list):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "comping-ui"
+
+        def log_message(self, *a):          # quiet
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj: Any, code: int = 200) -> None:
+            self._send(code, json.dumps(obj, default=str).encode(), "application/json")
+
+        def _host_ok(self) -> bool:
+            host = (self.headers.get("Host") or "").lower()
+            return host in {f"{LOOPBACK}:{port_ref[0]}", f"localhost:{port_ref[0]}"}
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._json({"error": "local only"}, 403)
+            path = self.path.split("?", 1)[0]
+            try:
+                if path == "/":
+                    html = (STATIC / "index.html").read_text(encoding="utf-8")
+                    return self._send(200, html.replace("__TOKEN__", app.token).encode(),
+                                      "text/html; charset=utf-8")
+                if path.startswith("/static/"):
+                    f = (STATIC / path[len("/static/"):]).resolve()
+                    if STATIC.resolve() not in f.parents or not f.is_file():
+                        return self._json({"error": "not found"}, 404)
+                    ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+                    return self._send(200, f.read_bytes(), ctype)
+                if path == "/api/state":
+                    return self._json(app.state())
+                m = re.match(r"^/api/deals/([^/]+)$", path)
+                if m:
+                    return self._json(app.get_deal(m.group(1)))
+                return self._json({"error": "not found"}, 404)
+            except BadRequest as e:
+                return self._json({"error": str(e)}, 400)
+
+        def do_POST(self):
+            if not self._host_ok():
+                return self._json({"error": "local only"}, 403)
+            if not secrets.compare_digest(self.headers.get("X-Comping-Token") or "", app.token):
+                return self._json({"error": "Reload the page and try again."}, 403)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 200_000:
+                    raise BadRequest("too large")
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(body, dict):
+                    raise BadRequest("expected an object")
+                path = self.path.split("?", 1)[0]
+                if path == "/api/deals":
+                    return self._json(app.create(body))
+                m = re.match(r"^/api/deals/([^/]+)/(run|cancel)$", path)
+                if m and m.group(2) == "run":
+                    return self._json(app.rerun(m.group(1), body))
+                if m:
+                    app.cancel(m.group(1))
+                    return self._json({"ok": True})
+                return self._json({"error": "not found"}, 404)
+            except BadRequest as e:
+                return self._json({"error": str(e)}, 400)
+            except ValueError:
+                return self._json({"error": "bad request"}, 400)
+
+    return Handler
+
+
+def make_server(app: App, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
+    port_ref = [port]
+    srv = ThreadingHTTPServer((LOOPBACK, port), make_handler(app, port_ref))
+    port_ref[0] = srv.server_address[1]
+    srv.daemon_threads = True
+    return srv
+
+
+def serve(port: int = DEFAULT_PORT, *, open_browser: bool = True,
+          deals_dir: Optional[str] = None) -> int:
+    data = Path(os.environ.get("COMPING_DATA_DIR", "data"))
+    deals = Path(deals_dir or os.environ.get("COMPING_DEALS_DIR", "deals"))
+    app = App(deals, data)
+    try:
+        srv = make_server(app, port)
+    except OSError as e:
+        print(f"could not open port {port} on this computer: {e}", file=sys.stderr)
+        return 1
+    url = f"http://{LOOPBACK}:{srv.server_address[1]}/"
+    print(f"comping is open at {url} (this computer only). Press Ctrl+C to stop.")
+    if open_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        for slug in list(app.jobs):
+            app.cancel(slug)
+        srv.server_close()
+    return 0

@@ -24,4 +24,4 @@ include = ["comping*"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-comping = ["assessor/accurate_municipalities.json"]
+comping = ["assessor/accurate_municipalities.json", "web/static/*"]

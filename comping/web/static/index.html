@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="comping-token" content="__TOKEN__">
+<title>Comping</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="Houses">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M4 15 16 5l12 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M8 13v13h16V13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M12 21h8M16 17v8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <span>Comping</span>
+    </div>
+    <button class="primary wide" id="new-btn" type="button">Value a new house</button>
+    <nav id="deal-list" class="deal-list"></nav>
+    <p class="rail-foot" id="rail-foot"></p>
+  </aside>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

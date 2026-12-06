@@ -45,6 +45,19 @@ Waukesha's Parcel Inquiry map, or assessordata.org (size and year built only)
 for Sun Prairie, Sheboygan and Pewaukee. Elsewhere the deal keeps PropStream facts alone and the
 memo says so. Coverage, field caveats and gaps: `docs/sources.md`.
 
+## Browser interface
+
+    comping ui
+
+opens the tool at http://127.0.0.1:8765 in your browser. It runs on this
+computer only: the server listens on the loopback address, refuses requests
+addressed to any other host name, and needs a per-launch token for every change.
+Type an address, fill in any facts you know (blank ones come from the public
+records), and it pulls the sales from PropStream (you sign in by hand in the
+window it opens), looks up the assessor records and values the house. Each
+house keeps its folder under `deals/`; "Save and run again" re-values from the
+saved sales without visiting PropStream. Stop it with Ctrl+C in Terminal.
+
 ## Twin homes (zero lot line)
 
 Set `subject.characteristics.attachment: zero_lot_line` in extra.yaml when the

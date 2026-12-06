@@ -206,7 +206,7 @@ def _rates(deal: dict, eff: date, **kw):
         for line, pct in DEFAULT_CONDITION_STEP_PCT.items():
             if line not in have:
                 rt.rates.append(Rate(line=line, value=pct, unit="pct", source="default",
-                                     level="none", is_fallback=True,
+                                     level="local", is_fallback=False,
                                      basis="built-in typical step (not measured in this market)"))
                 steps[line] = "default"
         _default_feature_rates(deal, rt, info)
@@ -240,7 +240,7 @@ def _default_feature_rates(deal: dict, rt, info: dict) -> None:
 
     def add(line: str, value: float, basis: str) -> None:
         rt.rates.append(Rate(line=line, value=float(value), unit=dollar_unit(line),
-                             source="default", level="none", is_fallback=True,
+                             source="default", level="local", is_fallback=False,
                              basis=basis + " (typical figure, not measured in this market)"))
         lines.setdefault(line, {})["source"] = "default"
 

@@ -411,3 +411,46 @@ def test_report_route_is_local_only(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_report_reads_as_a_paper_document():
+    """Found on the 437 Patricia St copy: the confidence sentence was missing, the
+    provisional flag named nobody and repeated in the notes, and the interface's
+    button instructions and 'your' wording were printed."""
+    from comping.web.report import for_paper, render_report
+    payload, deal = _report_inputs()
+    c = payload["run"]["market_as_is"]["comps"][0]
+    c["rating_status"] = "listing_text"
+    payload["run"]["provisional"] = {"reason": "x"}
+    payload["plain"].update({
+        "confidence": {"text": "Good because 101 Test St is rated only from its listing. "
+                               "Rating 101 Test St yourself would raise it."},
+        "notes": [{"text": "Provisional: check the comp conditions before relying on the value."},
+                  {"text": "Using your size of 1,344; the public record says 1,418."},
+                  {"text": "Your numbers are used for size, rehab scope and year built; the rest "
+                           "come from public records."}]})
+    page = render_report(payload, deal)
+    assert "Confirming the condition of 101 Test St would raise it." in page
+    assert "101 Test St was rated from the listing description" in page
+    assert "Provisional: check" not in page
+    assert "Using the owner&#x27;s size of 1,344" in page
+    assert "The owner supplied: size and year built." in page
+    assert "your" not in page.lower().replace("yours", "")
+    assert for_paper("This house's finished basement is not known. Fill it in under House "
+                     "facts.") == "This house's finished basement is not known."
+    assert for_paper("401 E Emily Ave has no condition rating. Use Set condition next to it "
+                     "below if you know how it looked when sold.") == \
+        "401 E Emily Ave has no condition rating."
+
+
+def test_report_grid_wording_is_plain():
+    from comping.web.report import _rate_text, render_report
+    payload, deal = _report_inputs()
+    c = payload["run"]["market_as_is"]["comps"][0]
+    c["contract_date_estimated"] = True
+    page = render_report(payload, deal)
+    assert "(estimated)" in page and "(est.)" not in page
+    assert "3.4% of price" in page and "gross" not in page
+    assert "× 2.00 months); Size: +$4,667 (+50 sq ft at $93.33)." in page
+    assert _rate_text({"unit": "pct_per_month", "value": 0.0}) == "Flat, no measurable change"
+    assert _rate_text({"unit": "pct_per_month", "value": 0.61}) == "0.61% a month"

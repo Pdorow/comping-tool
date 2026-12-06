@@ -179,8 +179,8 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
     # candidate reasons (one piece of a '; '-joined reason)
     (re.compile(r"^contract ([\d.]+) months before the effective date \(> ([\d.]+)\)"), _months),
     (re.compile(r"^R5 GLA ([\d.]+) sf is outside \+/-25% of the subject's ([\d.]+) sf"),
-     lambda m, c: f"{float(m.group(1)):,.0f} sf is too far from this house's "
-                  f"{float(m.group(2)):,.0f} sf"),
+     lambda m, c: f"At {float(m.group(1)):,.0f} sq ft, too far in size from this house's "
+                  f"{float(m.group(2)):,.0f} sq ft"),
     (re.compile(r"^R5 GLA unknown"), lambda m, c: "Its size is unknown"),
     (re.compile(r"^condition from the assessor prior only"),
      lambda m, c: "No condition rating yet: only the assessor card was read, not the "

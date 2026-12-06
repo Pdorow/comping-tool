@@ -331,6 +331,10 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
     (re.compile(r"^finish-level difference adjusted with a built-in typical step"),
      lambda m, c: "The step between finish levels is a typical figure, not one measured from "
                   "local sales, which caps confidence at C"),
+    (re.compile(r"^typical figures, not measured here, used for (.*): cap (\w)"),
+     lambda m, c: f"Typical figures, not ones measured from local sales, were used for "
+                  f"{_join([line(x) for x in m.group(1).split(', ')])}, which caps confidence "
+                  f"at {m.group(2)}"),
     (re.compile(r"^(\d+) comp\(s\) have no condition evidence and were taken as typical: cap (\w)"),
      lambda m, c: f"{m.group(1)} comp{'s have' if m.group(1) != '1' else ' has'} nothing on record "
                   f"about condition and {'were' if m.group(1) != '1' else 'was'} taken as "
@@ -555,6 +559,12 @@ def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
         why.append("no nearby sale was finished to this level, so the step up is a typical "
                    "figure and not one measured here")
         fix.append("a nearby sale finished to the same level")
+    mt = next((re.match(r"typical figures, not measured here, used for (.*): cap", r)
+               for r in reasons if r.startswith("typical figures")), None)
+    if mt:
+        why.append(f"{_join([line(x) for x in mt.group(1).split(', ')])} "
+                   "adjusted with typical figures, since local sales could not measure "
+                   f"{'it' if ',' not in mt.group(1) else 'them'}")
     assumed = [nm(c) for c in comps if c.get("rating_status") == "assumed_typical"]
     if assumed:
         why.append(f"nothing on record says what shape {_join(assumed) if len(assumed) <= 2 else str(len(assumed)) + ' comps'} "

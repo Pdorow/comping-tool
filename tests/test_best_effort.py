@@ -141,3 +141,33 @@ def test_a_much_smaller_sale_still_stays_out(store):
     deal, cid = _two_close_and_one_small(0.55)          # 45% smaller
     out = run_deal(_be(deal), store, rater=FakeRater())
     assert all(c["comp_id"] != cid for c in (out["arv"] or {}).get("comps", []))
+
+
+def test_finished_basement_is_adjusted_with_a_typical_figure_when_not_measurable(store):
+    deal = mult_deal()
+    for a in deal["area_sales"]:
+        a.pop("bsmt_finished_sf", None)          # the market cannot measure the basement line
+    deal["rates"] = [r for r in deal.get("rates") or [] if r.get("line") != "bsmt_finish"]
+    for k in ("characteristics", "post_rehab"):
+        if deal["subject"].get(k):
+            deal["subject"][k]["bsmt_finished_sf"] = 600
+    for c in deal["candidates"]:
+        c["characteristics"]["bsmt_finished_sf"] = 0
+    out = run_deal(_be(deal), store)
+    a = out["arv"]
+    assert a is not None, out["escalation_reasons"]
+    lines = [l for c in a["comps"] for l in c["lines"] if l["line"] == "bsmt_finish"]
+    assert lines and all(l["amount"] > 0 for l in lines)
+    rate = next(r for r in out["rates_used"] if r["line"] == "bsmt_finish")
+    gla = next(r for r in out["rates_used"] if r["line"] == "gla")
+    assert rate["source"] == "default" and rate["value"] == pytest.approx(gla["value"] * 0.5)
+    assert out["confidence"] in ("C", "D")
+    assert any("typical figures" in g and "bsmt_finish" in g for g in a["grade_reasons"])
+
+
+def test_no_trend_data_does_not_stop_a_best_effort_run(store):
+    deal = arv_deal()
+    deal["area_sales"], deal["time_series"] = [], None
+    out = run_deal(_be(deal), store, rater=FakeRater())
+    assert out["arv"] is not None, out["escalation_reasons"]
+    assert any("not adjusted for time" in f for f in out["flags"])

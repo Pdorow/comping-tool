@@ -209,7 +209,52 @@ def _rates(deal: dict, eff: date, **kw):
                                      level="none", is_fallback=True,
                                      basis="built-in typical step (not measured in this market)"))
                 steps[line] = "default"
+        _default_feature_rates(deal, rt, info)
     return rt, info
+
+
+# Typical worth of a feature when this market's own sales cannot measure it
+# (best effort only). Percent of the area's price level for countable
+# features; finished basement and size as a share of the per-sq-ft figures.
+# Judgment values: every use is flagged, caps the grade and widens the range.
+DEFAULT_FEATURE_PCT = {"bath_full": 3.0, "bath_half": 1.5, "garage_stall": 3.0}
+DEFAULT_GLA_SHARE_OF_PPSF = 0.35      # an extra sq ft is worth well under the average $/sf
+DEFAULT_BSMT_SHARE_OF_GLA = 0.5       # finished basement at about half the above-ground rate
+
+
+def _default_feature_rates(deal: dict, rt, info: dict) -> None:
+    from comping.pipeline.rates_gate import dollar_unit
+    have = {r.line for r in rt.rates}
+    if all(l in have for l in PROPERTY_LINES):
+        return
+    level = (info.get("price_level") or {}).get("price_level")
+    ppsf = (info.get("features") or {}).get("median_ppsf")
+    cands = [c for c in deal.get("candidates") or [] if isinstance(c, dict) and c.get("sale_price")]
+    if not level and cands:
+        level = statistics.median(float(c["sale_price"]) for c in cands)
+    if not ppsf:
+        pp = [float(c["sale_price"]) / float(g) for c in cands
+              if (g := (c.get("characteristics") or {}).get("gla_sf"))]
+        ppsf = statistics.median(pp) if pp else None
+    lines = info.setdefault("lines", {})
+
+    def add(line: str, value: float, basis: str) -> None:
+        rt.rates.append(Rate(line=line, value=float(value), unit=dollar_unit(line),
+                             source="default", level="none", is_fallback=True,
+                             basis=basis + " (typical figure, not measured in this market)"))
+        lines.setdefault(line, {})["source"] = "default"
+
+    if "gla" not in have and ppsf:
+        add("gla", DEFAULT_GLA_SHARE_OF_PPSF * ppsf,
+            f"{DEFAULT_GLA_SHARE_OF_PPSF:.0%} of the area's median ${ppsf:,.0f} a sq ft")
+    gla = rt.get("gla")
+    if "bsmt_finish" not in have and gla is not None:
+        add("bsmt_finish", DEFAULT_BSMT_SHARE_OF_GLA * float(gla.value),
+            f"{DEFAULT_BSMT_SHARE_OF_GLA:.0%} of the above-ground rate of ${float(gla.value):,.0f} a sq ft")
+    if level:
+        for line, pct in DEFAULT_FEATURE_PCT.items():
+            if line not in have:
+                add(line, level * pct / 100.0, f"{pct:g}% of the area price level ${level:,.0f}")
 
 
 def assume_conditions(comps: list[Comp]) -> list[str]:
@@ -385,6 +430,10 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         for m in r.missing_rates:
             missing.setdefault(m, []).append(r.comp_id)
     if be:
+        if "time" in missing:
+            res["flags"].append("no market trend could be measured, so older sales are not "
+                                "adjusted for time")
+            missing = {m: v for m, v in missing.items() if m != "time"}
         gaps = {m: v for m, v in missing.items()
                 if m.startswith("data:") and m[5:] in PROPERTY_LINES and m != "data:gla"}
         if gaps:
@@ -525,15 +574,27 @@ def _best_effort_grade(g: str, res: dict, rows, used, rt, recon) -> tuple[str, l
     # built-in condition steps: half of what was applied is uncertainty
     default_steps = {r.line for r in rt.rates if r.source == "default"}
     applied = 0.0
+    feat_applied, feat_lines = 0.0, set()
     for r in rows:
         for gl in r.lines:
-            if gl.line == "condition" and default_steps & set(str(gl.rate_line or "").split("+")):
+            hit = default_steps & set(str(gl.rate_line or "").split("+"))
+            if not hit:
+                continue
+            if gl.line == "condition":
                 applied += w.get(r.comp_id, 0) * abs(gl.amount)
                 res.setdefault("default_condition", []).append(r.comp_id)
+            else:
+                feat_applied += w.get(r.comp_id, 0) * abs(gl.amount)
+                feat_lines.add(gl.line)
     if applied:
         cap("C", "finish-level difference adjusted with a built-in typical step, not one "
                  "measured from local sales")
         band = max(band, 0.5 * applied / recon.point if recon.point else 0)
+    if feat_lines:
+        res["default_features"] = sorted(feat_lines)
+        cap("C", "typical figures, not measured here, used for " + ", ".join(sorted(feat_lines)))
+        band = max(band, PROVISIONAL_BAND,
+                   0.5 * (applied + feat_applied) / recon.point if recon.point else 0)
     assumed = [c.comp_id for c in used if c.rating_status == "assumed_typical"]
     weak = [c.comp_id for c in used if c.rating_status == "assessor_prior"]
     if assumed:

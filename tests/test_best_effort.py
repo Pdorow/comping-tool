@@ -95,3 +95,49 @@ def test_unknown_size_still_stops(store):
             deal["subject"][k]["gla_sf"] = None
     out = run_deal(_be(deal), store, rater=FakeRater())
     assert out["arv"] is None and out["status"] == "needs_human"
+
+
+def test_unknown_condition_today_does_not_stop_an_as_is_value(store):
+    import random
+    from _synth import asis_deal
+    deal = asis_deal()
+    deal["subject"]["condition"] = None
+    deal["subject"]["condition_confidence"] = "none"
+    strict = run_deal(asis_deal() | {"subject": deal["subject"]}, store, rate=False)
+    assert strict["market_as_is"] is None and strict["status"] == "needs_human"
+    out = run_deal(_be(deal), store, rate=False)
+    a = out["market_as_is"]
+    assert a is not None, out["escalation_reasons"]
+    assert out["confidence"] in ("C", "D")
+    assert any("condition today is not known" in x for x in out["assumptions"])
+    assert any("taken as typical" in g for g in a["grade_reasons"])
+    assert a["low"] <= a["point"] * 0.9 + 1000 and a["high"] >= a["point"] * 1.1 - 1000
+
+
+def _two_close_and_one_small(gla_ratio):
+    import random
+    from _synth import ch, comp
+    deal = arv_deal()
+    rng = random.Random(7)
+    small = comp(rng, 40, "C3", ch(1500 * gla_ratio, 2), 3, dist=0.2, rated=True)
+    deal["candidates"] = deal["candidates"][:2] + [small]
+    return deal, small["comp_id"]
+
+
+def test_same_kind_sale_just_outside_the_size_band_is_used_with_a_size_adjustment(store):
+    deal, cid = _two_close_and_one_small(0.70)          # 30% smaller
+    strict = run_deal(arv_deal() | {"candidates": deal["candidates"]}, store, rater=FakeRater())
+    assert strict["status"] == "needs_human"
+    out = run_deal(_be(deal), store, rater=FakeRater())
+    a = out["arv"]
+    assert a is not None and a["n_comps"] == 3, out["escalation_reasons"]
+    row = next(c for c in a["comps"] if c["comp_id"] == cid)
+    assert any(l["line"] == "gla" and l["amount"] > 0 for l in row["lines"])
+    assert any("in size by more than 25%" in f for f in out["flags"])
+    assert any("outside the usual size band" in g for g in a["grade_reasons"])
+
+
+def test_a_much_smaller_sale_still_stays_out(store):
+    deal, cid = _two_close_and_one_small(0.55)          # 45% smaller
+    out = run_deal(_be(deal), store, rater=FakeRater())
+    assert all(c["comp_id"] != cid for c in (out["arv"] or {}).get("comps", []))

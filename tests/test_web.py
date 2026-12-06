@@ -454,3 +454,24 @@ def test_report_grid_wording_is_plain():
     assert "× 2.00 months); Size: +$4,667 (+50 sq ft at $93.33)." in page
     assert _rate_text({"unit": "pct_per_month", "value": 0.0}) == "Flat, no measurable change"
     assert _rate_text({"unit": "pct_per_month", "value": 0.61}) == "0.61% a month"
+
+
+def test_report_names_condition_steps_in_words_and_escapes_once():
+    from comping.web.report import render_report
+    payload, deal = _report_inputs()
+    c = payload["run"]["market_as_is"]["comps"][0]
+    c["lines"].append({"line": "condition", "amount": 21525, "note": "C3 -> C2"})
+    page = render_report(payload, deal)
+    assert "Updated, move-in ready to fully remodeled" in page
+    assert "-&gt;" not in page and "&amp;gt;" not in page and "C3 -> C2" not in page
+
+
+def test_report_names_built_in_finish_steps_plainly():
+    from comping.web.report import render_report
+    payload, deal = _report_inputs()
+    payload["run"]["rates_used"].append({"line": "cond:C3->C2", "unit": "pct", "value": 7.0,
+                                         "source": "default", "is_fallback": True, "used": True})
+    page = render_report(payload, deal)
+    assert "Finish level, Updated, move-in ready to fully remodeled" in page
+    assert "7% of price" in page and "Typical figure, not measured here" in page
+    assert "% pct" not in page

@@ -31,7 +31,7 @@ from comping.models import (CONDITIONS, GRADES, PREMISES, PURPOSES, Comp, MaoInp
 from comping.pipeline.memo import build_memo
 from comping.pipeline.rank import attachment_mismatch, rank, score_comp, select_used
 from comping.pipeline.rates_gate import PROJECT_ROOT, build_rate_table
-from comping.pipeline.screen import FALLBACK_STATUSES, has_source_id, screen
+from comping.pipeline.screen import FALLBACK_STATUSES, GLA_BAND, has_source_id, screen
 from comping.compute.grid import _condition_steps
 
 MIN_COMPS = 3
@@ -472,6 +472,21 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         why1 = why1 + ["attachment difference left unadjusted (no measured attached rate): "
                        "cap C" + ("" if change else " (no change)")]
     if be:
+        sg = subject.valued_characteristics(premise).gla_sf
+        wide = [c for c in used if sg and c.characteristics.gla_sf
+                and abs(c.characteristics.gla_sf - sg) / sg > GLA_BAND]
+        if wide:
+            res["size_widened"] = [c.comp_id for c in wide]
+            res["flags"].append(
+                (f"{len(wide)} sales of the same kind of home differ" if len(wide) > 1 else
+                 "1 sale of the same kind of home differs")
+                + " in size by more than 25% and "
+                + ("were" if len(wide) > 1 else "was")
+                + " used with a size adjustment because too few closer matches sold: "
+                + ", ".join(f"{c.address.split(',')[0]} ({c.characteristics.gla_sf:,.0f} sq ft)"
+                            for c in wide))
+        if premise == "as_is" and deal.get("_assumed_subject_condition"):
+            res["assumed_subject_condition"] = subject.condition
         g1, why_be = _best_effort_grade(g1, res, rows, used, rt, recon)
         why1 = why1 + why_be
     if provisional:
@@ -534,6 +549,12 @@ def _best_effort_grade(g: str, res: dict, rows, used, rt, recon) -> tuple[str, l
         band = max(band, 0.12)
     if res.get("widened"):
         cap("C", "adjusting did not bring the comps closer together")
+        band = max(band, 0.10)
+    if res.get("size_widened"):
+        cap("C", f"{len(res['size_widened'])} comp(s) outside the usual size band")
+        band = max(band, PROVISIONAL_BAND)
+    if res.get("assumed_subject_condition"):
+        cap("C", "this house's condition today is not known and was taken as typical")
         band = max(band, 0.10)
     if res.get("data_unadjusted") or res.get("unadjusted_lines"):
         cap("C", "some feature differences could not be adjusted")
@@ -848,7 +869,13 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                     "premise (every grid line needs the subject's value)")
     if premise == "as_is" and subject.condition is None and not (
             not interior_seen and deal.get("subject_condition_range")):
-        return stop("subject gate: subject as-is condition unknown")
+        if not be:
+            return stop("subject gate: subject as-is condition unknown")
+        subject = replace(subject, condition=ASSUMED_CONDITION, condition_confidence="none")
+        deal["_assumed_subject_condition"] = True
+        assumptions.append(f"this house's condition today is not known, so it is valued as "
+                           f"typical ({ASSUMED_CONDITION}, dated but livable); tell the tool its "
+                           "real condition to firm this up")
     if not interior_seen:
         assumptions.append("R21 subject interior not seen: grade capped at C")
     if premise == "arv" and subject.post_rehab is None:
@@ -1027,7 +1054,11 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                adjusted_range=block["adjusted_range"])
     # the range never extends past the adjusted comps without a stored reason
     if recon.range_low < block["adjusted_range"][0] or recon.range_high > block["adjusted_range"][1]:
-        assumptions.append("range extends past the adjusted comps to contain the point")
+        if be:
+            assumptions.append("range widened past the adjusted comps to allow for what "
+                               "was assumed rather than measured")
+        else:
+            assumptions.append("range extends past the adjusted comps to contain the point")
 
     # R16
     if main["grade"] == "D":

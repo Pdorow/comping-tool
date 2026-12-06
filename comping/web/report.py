@@ -100,10 +100,27 @@ def _line_key(name: str) -> str:
     return n
 
 
+def _rate_name(r: dict) -> str:
+    m = re.match(r"cond:(C[1-6])->(C[1-6])$", str(r.get("line") or ""))
+    if m:
+        return f"Finish level, {COND[m.group(1)]} to {COND[m.group(2)].lower()}"
+    return LINE.get(_line_key(r.get("line")), str(r.get("line")))
+
+
+def _rate_source(r: dict) -> str:
+    if r.get("n"):
+        return f"Measured from {r['n']:,} area sales"
+    if r.get("source") == "default":
+        return "Typical figure, not measured here"
+    return "Fallback sheet"
+
+
 def _rate_text(r: dict) -> str:
     u, v = str(r.get("unit") or ""), r.get("value")
     if v is None:
         return "–"
+    if u == "pct" and str(r.get("line") or "").startswith("cond:"):
+        return f"{float(v):g}% of price"
     if u.startswith("pct") and abs(float(v)) < 0.005 and "mo" in u:
         return "Flat, no measurable change"
     if u.startswith("pct"):
@@ -236,7 +253,7 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
         notes = []
         for i, c in enumerate(comps):
             bits = [f"{LINE.get(_line_key(ln.get('line')), str(ln.get('line')))}: "
-                    f"{_signed(ln.get('amount')) or '$0'}" + (f" ({_e(_tidy(ln.get('note')))})"
+                    f"{_signed(ln.get('amount')) or '$0'}" + (f" ({_tidy(ln.get('note'))})"
                                                               if ln.get("note") else "")
                     for ln in c.get("lines") or []]
             w = plain_weight(c.get("weight_reason")) if c.get("weight_reason") else ""
@@ -248,9 +265,9 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
     rates = [r for r in out.get("rates_used") or [] if r.get("used") and r.get("value") is not None]
     if rates:
         trs = "".join(
-            f"<tr><td>{_e(LINE.get(_line_key(r.get('line')), str(r.get('line'))))}</td>"
+            f"<tr><td>{_e(_rate_name(r))}</td>"
             f"<td class=\"num\">{_e(_rate_text(r))}</td><td>"
-            f"{_e('Measured from ' + format(r['n'], ',') + ' area sales') if r.get('n') else 'Fallback sheet'}"
+            f"{_e(_rate_source(r))}"
             "</td></tr>" for r in rates)
         parts.append('<section class="block"><h2>What each feature is worth here</h2>'
                      "<p class=\"sub\">Measured for this house from the area's own recent sales.</p>"
@@ -318,6 +335,8 @@ def for_paper(text: Any) -> str:
 
 def _tidy(note: Any) -> str:
     s = re.sub(r"\s*\(linear\)", "", str(note or ""))
+    s = re.sub(r"\b(C[1-6])\s*->\s*(C[1-6])\b",
+               lambda m: f"{COND[m.group(1)]} to {COND[m.group(2)]}".lower().capitalize(), s)
     s = s.replace("%/mo", "% a month")
     s = re.sub(r"\bmo\b", "months", s)
     s = re.sub(r"\bsf\b", "sq ft", s)

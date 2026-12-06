@@ -29,7 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from comping.web.plain import plain_run
+from comping.web.needs import build_needs
+from comping.web.plain import context as plain_context, plain, plain_run
 
 STATIC = Path(__file__).parent / "static"
 LOOPBACK = "127.0.0.1"
@@ -145,6 +146,18 @@ def facts_to_extra(facts: dict, existing: Optional[dict] = None) -> dict:
     else:
         extra.pop("condition_confidence", None)
 
+    if "scope_notes" in facts:          # the after-repair plan, in the owner's words
+        notes = " ".join(str(facts.get("scope_notes") or "").split())[:600]
+        scope = dict(extra.get("rehab_scope") or {})
+        if notes:
+            scope["notes"] = notes
+        else:
+            scope.pop("notes", None)
+        if scope:
+            extra["rehab_scope"] = scope
+        else:
+            extra.pop("rehab_scope", None)
+
     mao_in = facts.get("mao") or {}
     mao: dict = {}
     for k in MAO_FIELDS:
@@ -169,6 +182,9 @@ def extra_to_facts(extra: dict) -> dict:
     subj = extra.get("subject") or {}
     facts["condition"] = extra.get("condition") or subj.get("condition")
     facts["target_condition"] = extra.get("target_condition") or subj.get("target_condition")
+    scope = extra.get("rehab_scope") or subj.get("rehab_scope") or {}
+    facts["scope_notes"] = scope.get("notes") or ", ".join(
+        str(x) for x in (scope.get("items") or [])) or None
     mao = extra.get("mao") or {}
     facts["mao"] = {k: (round(mao[k] * 100, 4) if k in MAO_PCT else mao[k])
                     for k in MAO_FIELDS if mao.get(k) is not None}
@@ -337,9 +353,17 @@ class App:
             store.close()
         job = self.jobs.get(slug)
         subj = deal.get("subject") or {}
+        out = (run or {}).get("output") if run else None
+        has_capture = (d / "capture.json").exists()
+        needs = build_needs(out, deal, ratings, has_capture=has_capture,
+                            premise=meta["premise"])
+        ctx = plain_context(out) if out else {}
+        for n in needs:
+            if n.get("raw"):
+                n["text"] = plain(n["raw"], ctx)
         return {
             "slug": slug, "address": meta["address"], "premise": meta["premise"],
-            "has_capture": (d / "capture.json").exists(),
+            "has_capture": has_capture, "needs": needs,
             "facts": extra_to_facts(self._read_extra(d)),
             "subject": {"characteristics": subj.get("characteristics") or {},
                         "condition": subj.get("condition"),
@@ -422,6 +446,55 @@ class App:
             store.close()
         self.start(slug, capture=False, run_only=True)
         return {"slug": slug, "comp_id": comp.comp_id, "rating": rating}
+
+    def resolve(self, slug: str, body: dict) -> dict:
+        """Answer what the tool asked for in one go: facts about this house, a
+        different condition to value at, and condition ratings for sales. Then one
+        run: a full rebuild when a fact changed, the valuation alone otherwise."""
+        from comping.models import CONDITIONS as CONDS
+        from comping.pipeline.review import RatingConflict, set_owner_rating
+        d = self.deal_dir(slug)
+        deal = self._read_json(d / "deal.json") if d.is_dir() else None
+        if not deal:
+            raise BadRequest("unknown deal")
+        job = self.jobs.get(slug)
+        if job and job.state == "running":
+            raise BadRequest("This house is already running. Wait for it to finish.")
+        changes = body.get("facts") or {}
+        if not isinstance(changes, dict):
+            raise BadRequest("facts must be an object")
+        ratings = body.get("ratings") or []
+        comps = self._comps(deal)
+        todo = []
+        for r in ratings if isinstance(ratings, list) else []:
+            comp = comps.get(str((r or {}).get("comp_id") or ""))
+            cond = (r or {}).get("condition")
+            if comp is None:
+                raise BadRequest("That sale is not one of this house's comps.")
+            if cond not in CONDS:
+                raise BadRequest("Pick one of the six conditions.")
+            todo.append((comp, cond, (r or {}).get("note")))
+        allowed = set(CHAR_FIELDS) | {"condition", "target_condition", "interior_seen",
+                                      "scope_notes"}
+        changes = {k: v for k, v in changes.items() if k in allowed}
+        if not changes and not todo:
+            raise BadRequest("Answer at least one of the questions first.")
+        if changes:
+            meta = self._meta(d)
+            current = extra_to_facts(self._read_extra(d))
+            self.save(slug, {"premise": meta["premise"], "facts": {**current, **changes}})
+        if todo:
+            store = self._store()
+            try:
+                for comp, cond, note in todo:
+                    try:
+                        set_owner_rating(store, comp, cond, note, replace=False)
+                    except RatingConflict as e:
+                        raise Conflict(e.existing)
+            finally:
+                store.close()
+        self.start(slug, capture=False, run_only=not changes)
+        return {"slug": slug}
 
     # ---- writing
 
@@ -627,7 +700,9 @@ def make_handler(app: App, port_ref: list):
                 path = self.path.split("?", 1)[0]
                 if path == "/api/deals":
                     return self._json(app.create(body))
-                m = re.match(r"^/api/deals/([^/]+)/(run|cancel|rate)$", path)
+                m = re.match(r"^/api/deals/([^/]+)/(run|cancel|rate|resolve)$", path)
+                if m and m.group(2) == "resolve":
+                    return self._json(app.resolve(m.group(1), body))
                 if m and m.group(2) == "rate":
                     return self._json(app.rate(m.group(1), body))
                 if m and m.group(2) == "run":

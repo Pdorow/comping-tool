@@ -169,3 +169,71 @@ def test_save_moves_condition_up_and_keeps_post_rehab_in_step():
     # a post_rehab value that differs on purpose is left alone
     x = dict(PAUL_STYLE, subject=dict(PAUL_STYLE["subject"], post_rehab={"gla_sf": 1600}))
     assert web.facts_to_extra(f, x)["subject"]["post_rehab"]["gla_sf"] == 1600
+
+
+# ---------------------------------------------------------------- needs
+
+def test_needs_turn_a_stopped_run_into_questions():
+    from comping.web.needs import build_needs
+    out = {"status": "needs_human", "escalation_reasons": [
+        "subject gate: subject finished basement sf, garage stalls unknown for the as_is "
+        "premise (every grid line needs the subject's value)"], "candidates": []}
+    needs = build_needs(out, {}, {}, has_capture=True, premise="as_is")
+    assert [(n["kind"], n["field"]) for n in needs] == [("fact", "bsmt_finished_sf"),
+                                                     ("fact", "garage_stalls")]
+    assert build_needs(None, {}, {}, has_capture=False, premise="as_is") == [{"kind": "pull"}]
+    assert build_needs(None, {}, {}, has_capture=True, premise="as_is") == [{"kind": "run"}]
+    assert build_needs({"status": "complete"}, {}, {}, has_capture=True, premise="arv") == []
+
+
+def test_needs_ask_for_ratings_and_offer_the_supported_condition():
+    from comping.web.needs import build_needs
+    cands = [{"comp_id": f"c{i}", "address": f"{i} Oak St, Elkhorn, WI", "status": "rejected",
+              "reason": "condition from the assessor prior only: cannot be an ARV comp"}
+             for i in range(6)]
+    cands.append({"comp_id": "x", "address": "418 E 3rd Ave, Elkhorn, WI", "status": "support_only",
+                  "reason": "condition C3 differs from the subject's C2 and there is no "
+                            "supported rate for cond:C3->C2"})
+    out = {"status": "needs_human", "candidates": cands, "escalation_reasons": [
+        "R1 only 0 comp(s) survive screening for the arv premise (need 3 verified closed comps)"]}
+    ratings = {"c0": {"rating": {"kind": "owner", "condition": "C3"}},
+               "c1": {"guess": "C4", "guess_source": "assessor card"}}
+    needs = build_needs(out, {}, ratings, has_capture=True, premise="arv")
+    assert needs[0]["kind"] == "lower_target" and needs[0]["to"] == "C3" and needs[0]["from"] == "C2"
+    rate = [n for n in needs if n["kind"] == "rate"]
+    assert [n["comp_id"] for n in rate] == ["c1", "c2", "c3", "c4"]      # c0 is already the owner's
+    assert rate[0]["guess"] == "C4" and rate[0]["address"] == "1 Oak St"
+    assert needs[-1]["kind"] == "text" and "1 more" in needs[-1]["text"]
+    assert not any(n.get("raw") for n in needs)       # the R1 line is covered by the questions
+
+
+def test_resolve_saves_answers_then_runs_once(tmp_path):
+    run_out = json.dumps({"run_id": "r2", "status": "complete", "escalation_reasons": []})
+    app, calls = _app(tmp_path, [FakeProc("assessor ok\n"), FakeProc(run_out)])
+    d = tmp_path / "deals" / "22-stop-st-elkhorn-wi"
+    d.mkdir(parents=True)
+    (d / "capture.json").write_text("{}")
+    (d / "deal.json").write_text(json.dumps({"subject": {"address": "22 Stop St, Elkhorn, WI"},
+                                             "premise": "as_is", "candidates": []}))
+    (d / "extra.yaml").write_text(yaml.safe_dump({"subject": {"characteristics": {"beds": 3}},
+                                                  "condition": "C4"}))
+    with pytest.raises(web.BadRequest):
+        app.resolve("22-stop-st-elkhorn-wi", {"facts": {}, "ratings": []})
+    with pytest.raises(web.BadRequest):
+        app.resolve("22-stop-st-elkhorn-wi", {"ratings": [{"comp_id": "nope", "condition": "C3"}]})
+    app.resolve("22-stop-st-elkhorn-wi", {"facts": {"bsmt_finished_sf": "0", "garage_stalls": "2",
+                                                    "owner_name": "ignored"}})
+    job = app.jobs["22-stop-st-elkhorn-wi"]
+    _wait(job)
+    assert job.state == "done" and [c[3:5] for c in calls][0] == ["capture", "rebuild"]
+    extra = yaml.safe_load((d / "extra.yaml").read_text())
+    ch = extra["subject"]["characteristics"]
+    assert ch == {"beds": 3, "bsmt_finished_sf": 0.0, "garage_stalls": 2}
+    assert extra["condition"] == "C4" and "owner_name" not in extra
+
+
+def test_after_repair_plan_is_saved_as_the_scope():
+    extra = web.facts_to_extra({"target_condition": "C3", "scope_notes": " new kitchen,  two baths "})
+    assert extra["rehab_scope"] == {"notes": "new kitchen, two baths"}
+    assert web.extra_to_facts(extra)["scope_notes"] == "new kitchen, two baths"
+    assert "rehab_scope" not in web.facts_to_extra({"scope_notes": ""}, extra)

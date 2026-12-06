@@ -251,3 +251,6 @@ details.more pre { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
   .segmented { display: flex; width: 100%; }
   .segmented button { flex: 1 1 0; padding: 6px 6px; white-space: normal; font-size: 13px; line-height: 1.25; }
 }
+
+.conf-why { margin: 10px 0 0; color: var(--text-2); font-size: 14px; line-height: 1.45; max-width: 62ch; }
+.step .expect { display: block; color: var(--text-2); font-size: 13px; font-weight: 400; margin-top: 2px; }

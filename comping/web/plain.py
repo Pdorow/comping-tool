@@ -479,4 +479,85 @@ def plain_run(out: dict) -> dict:
                 w[c["comp_id"]] = {"text": plain_weight(c["weight_reason"]),
                                    "detail": c["weight_reason"]}
     res["weights"] = w
+    line = confidence_line(out, ctx)
+    if line:
+        key = "arv" if out.get("premise") == "arv" else "market_as_is"
+        res["confidence"] = {"text": line, "detail": "; ".join(
+            (out.get(key) or {}).get("grade_reasons") or [])}
     return res
+
+
+# ----------------------------------------------------------- confidence line
+
+GRADE_WORD = {"A": "High", "B": "Good", "C": "Fair", "D": "Low"}
+_NUM = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+
+
+def _months_old(contract: Optional[str], eff: Optional[str]) -> Optional[float]:
+    from datetime import date
+    try:
+        a, b = date.fromisoformat(str(contract)[:10]), date.fromisoformat(str(eff)[:10])
+    except (TypeError, ValueError):
+        return None
+    return (b - a).days / 30.44
+
+
+def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
+    """One plain sentence: why the main value's confidence is what it is, and
+    what would raise it. Built from the grade reasons and caps."""
+    ctx = ctx or context(out)
+    key = "arv" if out.get("premise") == "arv" else "market_as_is"
+    b = out.get(key) or out.get("arv") or out.get("market_as_is") or {}
+    g = b.get("grade")
+    if g not in GRADE_WORD:
+        return None
+    reasons = [r for r in b.get("grade_reasons") or [] if isinstance(r, str)]
+    comps = b.get("comps") or []
+    names = ctx.get("names", {})
+    nm = lambda c: names.get(c.get("comp_id")) or str(c.get("address") or "a comp").split(",")[0]  # noqa: E731
+    why, fix = [], []
+    guessed = [nm(c) for c in comps if c.get("rating_status") in ("listing_text", "assessor_prior")]
+    weak = [nm(c) for c in comps if c.get("rating_status") not in ("listing_text", "assessor_prior")
+            and c.get("condition_confidence") in ("inferred_weak", "none")]
+    if guessed:
+        if len(guessed) <= 2:
+            why.append(f"{_join(guessed)} {'is' if len(guessed) == 1 else 'are'} rated only from "
+                       f"{'its listing' if len(guessed) == 1 else 'their listings'}")
+            fix.append(f"rating {_join(guessed)} yourself")
+        else:
+            why.append(f"{len(guessed)} comps are rated only from their listings")
+            fix.append("rating those comps yourself under Comps used")
+    elif weak or any(r.startswith("R23") for r in reasons):
+        why.append("some comp conditions are weak guesses")
+        fix.append("rating those comps yourself")
+    old = [c for c in comps if (_months_old(c.get("contract_date"), out.get("effective_date")) or 0) > 12]
+    if old:
+        n = len(old)
+        why.append(f"{_NUM.get(n, n) if n < len(comps) else ('all ' + str(n) if n > 2 else 'both')} "
+                   f"{'comp' if n == 1 else 'comps'} sold over a year ago")
+        fix.append("a recent sale like this house")
+    m = re.search(r"half-range ([\d.]+)% of point", " ".join(reasons))
+    if m and float(m.group(1)) > 10:
+        why.append(f"the comps spread about ±{float(m.group(1)):.0f}% around the value")
+    if any(r.startswith("attachment difference left unadjusted") for r in reasons):
+        why.append("the twin-home vs detached difference is not measured")
+        fix.append("more twin-home sales")
+    if any(r.startswith("R20") for r in reasons):
+        why.append("some feature values come from a fixed sheet, not this area's sales")
+    if any(r.startswith("R22") for r in reasons):
+        why.append("some feature values were measured over a wide region")
+    if any(r.startswith("R21") for r in reasons):
+        why.append("nobody has been inside this house")
+        fix.append("seeing the inside")
+    if any("KB 6.6" in r for r in reasons):
+        why.append("the market is thin or moving fast")
+    if len(comps) and len(comps) <= 3:
+        why.append(f"only {len(comps)} comp{'s' if len(comps) != 1 else ''} qualified")
+    word = GRADE_WORD[g]
+    if not why:
+        return f"{word}: {len(comps)} comps that agree closely." if g in "AB" else f"{word}."
+    s = f"{word} because {_join(why[:3])}."
+    if fix and g != "A":
+        f = fix[0]
+        s += f" {f[0].upper() + f[1:]} would raise it."
+    return s

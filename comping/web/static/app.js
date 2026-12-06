@@ -120,6 +120,7 @@
         h("span", { class: "chip " + conf[1], title: why.map((w) => w.text).join(" ") }, conf[0]),
         h("span", { class: "chip info" }, `${b.n_comps} comp${b.n_comps === 1 ? "" : "s"}`),
         out.provisional ? h("span", { class: "chip fair" }, "Provisional") : null),
+      (d.plain || {}).confidence ? h("p", { class: "conf-why" }, d.plain.confidence.text) : null,
       rangePlot(b),
       out.provisional ? h("p", { class: "note" }, h("strong", {}, "Provisional. "),
         guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated from the listing description, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
@@ -207,12 +208,15 @@
   const rerun = (d, extra) => act(() => api(`/api/deals/${d.slug}/run`, { premise: d.premise, facts: d.facts, ...extra }));
 
   // ---------- progress
+  const clock = (s) => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`);
   function progressCard(job, d) {
     const running = job.state === "running", capturing = running && job.step === "capture";
     return h("section", { class: "card", id: "progress", "aria-live": "polite" },
       h("h2", {}, running ? "Working on it" : job.state === "failed" ? "It stopped before finishing" : "Stopped"),
       capturing ? h("div", { class: "callout" }, h("strong", {}, "Sign in to PropStream"), "A PropStream window just opened. Sign in there and leave it open. Everything after that is automatic.") : null,
-      h("ol", { class: "steps" }, job.steps.map((st) => h("li", { class: "step " + st.state }, h("span", { class: "mark" }), st.label))),
+      h("ol", { class: "steps" }, job.steps.map((st) => h("li", { class: "step " + st.state }, h("span", { class: "mark" }),
+        h("span", {}, st.label, st.state === "running" && (st.expect || st.elapsed != null)
+          ? h("small", { class: "expect" }, [st.expect, st.elapsed != null ? clock(st.elapsed) + " so far" : null].filter(Boolean).join(" · ")) : null)))),
       job.state === "failed" ? h("p", { class: "err" }, job.error || "Something went wrong.") : null,
       h("div", { class: "needs" }, h("div", { class: "go" },
         running ? h("button", { class: "btn", type: "button", onclick: async () => { await api(`/api/deals/${d.slug}/cancel`, {}); loadDeal(d.slug); } }, "Stop")

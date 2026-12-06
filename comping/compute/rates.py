@@ -91,7 +91,7 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
     units (delta method). usable is False when n < min_n or the fit is degenerate.
     """
     eff = _d(effective_date)
-    xs, ys, gs = [], [], []
+    xs, ys, gs, extra = [], [], [], []
     for s in sales:
         d, p, g = _d(s.get("date")), _num(s.get("price")), _num(s.get("gla_sf"))
         if d is None or p is None or g is None or p <= 0 or g <= 0:
@@ -102,6 +102,8 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
         xs.append(-mb)
         ys.append(math.log(p))
         gs.append(math.log(g))
+        lot, yb = _num(s.get("lot_acres")), _num(s.get("year_built"))
+        extra.append((math.log(lot) if lot and lot > 0 else None, yb))
     n = len(xs)
     notes = []
     res = {"rate_pct_per_month": None, "std_err": None, "n": n, "t_stat": None,
@@ -115,8 +117,20 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
         notes.append(f"cannot fit: n={n} or no spread in dates")
         res["note"] = "; ".join(notes)
         return res
+    # the kind of house selling can change over the window (a new subdivision
+    # closing out late looks like a rising market): control for lot size and
+    # year built when nearly every sale has them
+    ctrl = []
+    if n >= 30:
+        for i, name in ((0, "ln(lot)"), (1, "year built")):
+            col = [e[i] for e in extra]
+            if all(v is not None for v in col) and float(np.var(col)) > 0.0:
+                ctrl.append((name, col))
     if n >= 6 and float(np.var(gs)) > 0.0:
-        X = np.column_stack([np.ones(n), np.asarray(xs), np.asarray(gs)])
+        cols = [np.ones(n), np.asarray(xs), np.asarray(gs)] + [np.asarray(c) for _, c in ctrl]
+        X = np.column_stack(cols)
+        if ctrl:
+            res["method"] += " + " + " + ".join(nm for nm, _ in ctrl)
     else:
         X = np.column_stack([np.ones(n), np.asarray(xs)])
         ys = [y - g for y, g in zip(ys, gs)]          # ln(price/gla) when size cannot be fitted
@@ -126,12 +140,38 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
     res["rate_pct_per_month"] = rate
     res["std_err"] = sb * math.exp(b) * 100.0 if math.isfinite(sb) else None
     res["t_stat"] = (b / sb) if sb and math.isfinite(sb) and sb > 0 else None
+
+    # second look, free of season (KB 8.8): the latest six months against the
+    # same six months a year earlier, on prices with the house features taken out
+    if X.shape[1] >= 3 and span >= 17.5:
+        Xn = np.delete(X, 1, axis=1)
+        bn, *_ = np.linalg.lstsq(Xn, np.asarray(ys), rcond=None)
+        resid = np.asarray(ys) - Xn @ bn
+        late = [r for r, x in zip(resid, xs) if x >= -6]
+        early = [r for r, x in zip(resid, xs) if -18 <= x <= -12]
+        if len(late) >= 8 and len(early) >= 8:
+            yoy = (math.exp((float(np.median(late)) - float(np.median(early))) / 12.0) - 1.0) * 100.0
+            res["yoy_rate_pct_per_month"] = yoy
+            res["yoy_n"] = [len(early), len(late)]
+            if abs(rate) > 2 * abs(yoy) + 0.1 or rate * yoy < 0:
+                notes.append(f"trend line says {rate:+.2f}%/mo but the same months a year apart "
+                             f"say {yoy:+.2f}%/mo; the smaller one is used")
+                res["rate_pct_per_month"] = rate = yoy if abs(yoy) < abs(rate) else rate
+                res["weak"] = True
+    if abs(rate) > MAX_TREND_PCT_PER_MONTH:
+        notes.append(f"trend {rate:+.2f}%/mo is beyond what a housing market sustains; held to "
+                     f"{MAX_TREND_PCT_PER_MONTH:g}%/mo")
+        res["rate_pct_per_month"] = math.copysign(MAX_TREND_PCT_PER_MONTH, rate)
+        res["capped"] = True
     if n < min_n:
         notes.append(f"n={n} < min_n={min_n}: not usable")
     else:
         res["usable"] = True
     res["note"] = "; ".join(notes)
     return res
+
+
+MAX_TREND_PCT_PER_MONTH = 1.0     # about 12.7% a year
 
 
 # ------------------------------------------------------------ GLA rate

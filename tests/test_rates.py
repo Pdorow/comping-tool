@@ -352,3 +352,52 @@ def test_grouped_gla_check_uses_year_built_terciles_without_condition():
     assert chk["n_strata"] >= 2
     one = _grouped_check("gla", [(p, g, {"condition": None}) for p, g, _ in rows])
     assert "one group" in one["method"]
+
+
+# --- market trend: robust to a changing mix of houses and to a runaway fit ---
+
+def _trend_sales(rate_pct, n=160, mix_shift=0.0, seed=3):
+    import math
+    import random
+    from datetime import date, timedelta
+    rnd = random.Random(seed)
+    eff = date(2026, 6, 1)
+    out = []
+    for i in range(n):
+        mb = rnd.uniform(0, 18)
+        # newer houses (worth more) sell later in the window when mix_shift > 0
+        yb = 1970 + rnd.uniform(0, 30) + mix_shift * (18 - mb)
+        gla = rnd.uniform(1100, 2200)
+        ln_p = (math.log(250000) + 0.6 * math.log(gla / 1500) + 0.006 * (yb - 1985)
+                - mb * math.log(1 + rate_pct / 100) + rnd.gauss(0, 0.05))
+        out.append({"date": (eff - timedelta(days=mb * 30.44)).isoformat(),
+                    "price": math.exp(ln_p), "gla_sf": gla, "year_built": round(yb),
+                    "lot_acres": 0.2 + rnd.uniform(0, 0.2)})
+    return eff, out
+
+
+def test_trend_is_not_fooled_by_newer_houses_selling_later():
+    from comping.compute.rates import time_trend
+    eff, sales = _trend_sales(0.3, mix_shift=2.5)
+    naive = time_trend([{k: v for k, v in s.items() if k not in ("year_built", "lot_acres")}
+                        for s in sales], eff)
+    full = time_trend(sales, eff)
+    assert "year built" in full["method"]
+    assert abs(full["rate_pct_per_month"] - 0.3) < 0.25
+    assert abs(full["rate_pct_per_month"] - 0.3) < abs(naive["rate_pct_per_month"] - 0.3)
+
+
+def test_runaway_trend_is_held_to_the_cap():
+    from comping.compute.rates import MAX_TREND_PCT_PER_MONTH, time_trend
+    eff, sales = _trend_sales(1.8)
+    t = time_trend(sales, eff)
+    assert t["rate_pct_per_month"] == MAX_TREND_PCT_PER_MONTH and t["capped"]
+    assert "held to" in t["note"]
+
+
+def test_ordinary_trend_is_unchanged_and_has_a_year_over_year_check():
+    from comping.compute.rates import time_trend
+    eff, sales = _trend_sales(0.4)
+    t = time_trend(sales, eff)
+    assert abs(t["rate_pct_per_month"] - 0.4) < 0.15 and not t.get("capped")
+    assert abs(t["yoy_rate_pct_per_month"] - 0.4) < 0.3

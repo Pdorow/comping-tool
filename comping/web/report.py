@@ -1,0 +1,319 @@
+"""Printable comp report: the value, this house, each comp with every
+adjustment, the feature values used, and the sales left out.
+
+One self-contained HTML page, laid out for paper. The browser's own "Save as
+PDF" turns it into a file, so there is nothing to install. No owner or seller
+names are printed: only addresses, sale facts and the tool's own arithmetic.
+"""
+from __future__ import annotations
+
+import html
+import re
+from datetime import date
+from typing import Any, Optional
+
+from comping.web.plain import context as plain_context, plain, plain_weight
+
+COND = {"C1": "New construction", "C2": "Fully remodeled", "C3": "Updated, move-in ready",
+        "C4": "Dated but livable", "C5": "Needs major work", "C6": "Not livable"}
+KIND = {"detached": "Detached house", "zero_lot_line": "Twin home (zero lot line)",
+        "condo": "Condo"}
+CONFIDENCE = {"A": "High", "B": "Good", "C": "Fair", "D": "Low"}
+LINE = {"time": "Market movement since sale", "gla": "Size", "bath_full": "Full baths",
+        "bath_half": "Half baths", "bsmt_finish": "Finished basement",
+        "garage_stall": "Garage", "cond": "Condition", "concessions": "Seller concessions",
+        "conditions_of_sale": "Sale terms", "expenditures": "Repairs the buyer faced",
+        "attachment": "Attached home"}
+# feature rows of the grid: (label, adjustment-line key, how to show the fact)
+ROWS = [
+    ("Size above ground", "gla", lambda c, x: _sf(c.get("gla_sf"))),
+    ("Bedrooms", None, lambda c, x: _n(c.get("beds"))),
+    ("Full baths", "bath_full", lambda c, x: _n(c.get("baths_full"))),
+    ("Half baths", "bath_half", lambda c, x: _n(c.get("baths_half"))),
+    ("Finished basement", "bsmt_finish", lambda c, x: _sf(c.get("bsmt_finished_sf"), zero="None")),
+    ("Garage", "garage_stall", lambda c, x: _garage(c)),
+    ("Year built", None, lambda c, x: _n(c.get("year_built"), plain=True)),
+    ("Kind of home", "attachment", lambda c, x: KIND.get(c.get("attachment") or "", "–")),
+    ("Condition", "cond", lambda c, x: COND.get(x.get("condition") or "", "–")),
+]
+PER_PAGE = 4
+
+
+def _e(v: Any) -> str:
+    return html.escape("" if v is None else str(v))
+
+
+def _usd(v: Optional[float]) -> str:
+    return "–" if v is None else f"${round(v):,}"
+
+
+def _signed(v: Optional[float]) -> str:
+    if v is None or round(v) == 0:
+        return ""
+    return f"{'+' if v > 0 else '−'}${abs(round(v)):,}"
+
+
+def _n(v: Any, plain: bool = False) -> str:
+    if v is None:
+        return "–"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return _e(v)
+    return str(int(f)) if plain or f == int(f) and abs(f) < 1000 else f"{f:,.0f}"
+
+
+def _sf(v: Any, zero: Optional[str] = None) -> str:
+    if v is None:
+        return "–"
+    if zero and float(v) == 0:
+        return zero
+    return f"{float(v):,.0f} sq ft"
+
+
+def _garage(c: dict) -> str:
+    n, t = c.get("garage_stalls"), c.get("garage_type")
+    if n is None:
+        return "–"
+    if int(n) == 0 or t == "none":
+        return "None"
+    return f"{int(n)}-car" + (f" {str(t).replace('_', ' ')}" if t else "")
+
+
+def _street(a: Any) -> str:
+    return str(a or "").split(",")[0]
+
+
+def _day(iso: Any) -> str:
+    try:
+        d = date.fromisoformat(str(iso)[:10])
+    except ValueError:
+        return "–"
+    return f"{d.strftime('%b')} {d.day}, {d.year}"
+
+
+def _line_key(name: str) -> str:
+    n = str(name or "")
+    for k in ("cond", "gla", "bath_full", "bath_half", "bsmt_finish", "garage_stall"):
+        if n.startswith(k):
+            return k
+    return n
+
+
+def _rate_text(r: dict) -> str:
+    u, v = str(r.get("unit") or ""), r.get("value")
+    if v is None:
+        return "–"
+    if u.startswith("pct"):
+        return f"{float(v):.2f}% " + u.replace("pct_", "").replace("_", " ").replace("per ", "a ")
+    if "usd" in u:
+        tail = u.replace("usd_", "").replace("usd", "").replace("_", " ").replace("per sf", "a sq ft")
+        return f"{_usd(v)} {tail}".strip()
+    return f"{float(v):,.3g} {u.replace('_', ' ')}"
+
+
+def main_block(out: dict) -> Optional[tuple[str, dict]]:
+    if not out:
+        return None
+    if out.get("premise") == "arv" and out.get("arv"):
+        return "Value after repairs", out["arv"]
+    if out.get("market_as_is"):
+        return "Value as it sits", out["market_as_is"]
+    if out.get("arv"):
+        return "Value after repairs", out["arv"]
+    return None
+
+
+def _grid(subject_ch: dict, subject_x: dict, comps: list[dict], facts: dict, total: int,
+          start: int) -> str:
+    head = "".join(f'<th colspan="2">Comp {start + i + 1}<br><span>{_e(_street(c.get("address")))}'
+                   "</span></th>" for i, c in enumerate(comps))
+    rows = [f'<tr><th></th><th class="subj">This house</th>{head}</tr>']
+
+    def row(label: str, subj: str, cells: list[tuple[str, str]], cls: str = "") -> None:
+        tds = "".join(f"<td>{a}</td><td class=\"adj\">{b}</td>" for a, b in cells)
+        rows.append(f'<tr class="{cls}"><th>{_e(label)}</th><td class="subj">{subj}</td>{tds}</tr>')
+
+    lines = [{_line_key(ln.get("line")): ln for ln in (c.get("lines") or [])} for c in comps]
+    row("Sold price", "", [(_usd(c.get("sale_price")), "") for c in comps])
+    row("Under contract", "", [(_day(c.get("contract_date")) + (" (est.)" if c.get(
+        "contract_date_estimated") else ""), _signed((lines[i].get("time") or {}).get("amount")))
+        for i, c in enumerate(comps)])
+    row("Distance", "", [(f'{c["distance_mi"]:.2f} mi' if c.get("distance_mi") is not None
+                          else "–", "") for c in comps])
+    used = {"time"}
+    for label, key, show in ROWS:
+        cells = []
+        for i, c in enumerate(comps):
+            ch = (facts.get(c.get("comp_id")) or {})
+            amt = (lines[i].get(key) or {}).get("amount") if key else None
+            cells.append((_e(show(ch, c)), _signed(amt)))
+        if key:
+            used.add(key)
+        subj = _e(show(subject_ch, subject_x))
+        if subj == "–" and all(a == "–" and not b for a, b in cells):
+            continue                      # nothing known for anyone: no empty row
+        row(label, subj, cells)
+    extra = []
+    for ls in lines:
+        for k in ls:
+            if k not in used and k not in extra:
+                extra.append(k)
+    for k in extra:
+        row(LINE.get(k, k.replace("_", " ").capitalize()), "",
+            [("", _signed((ls.get(k) or {}).get("amount"))) for ls in lines])
+    row("Total adjustments", "", [(f'{(c.get("gross_pct") or 0) * 100:.1f}% gross',
+                                   _signed(c.get("net")) or "$0") for c in comps], "sum")
+    row("Adjusted to this house", "", [("", f"<strong>{_usd(c.get('adjusted'))}</strong>")
+                                       for c in comps], "total")
+    row("Share of the value", "", [("", f'{(c.get("weight") or 0) * 100:.0f}%') for c in comps])
+    more = f" ({start + 1} to {start + len(comps)} of {total})" if total > PER_PAGE else ""
+    return (f'<section class="block grid-block"><h2>Comps and adjustments{more}</h2>'
+            f'<table class="grid"><tbody>{"".join(rows)}</tbody></table></section>')
+
+
+def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) -> str:
+    """payload: App.get_deal(); deal: the deal file (for each comp's facts)."""
+    out = payload.get("run") or {}
+    mb = main_block(out)
+    today = today or date.today()
+    addr = payload.get("address") or ""
+    ctx = plain_context(out) if out else {}
+    P = payload.get("plain") or {}
+    parts = [f"""<header class="top">
+<div><p class="kicker">Comp report</p><h1>{_e(_street(addr))}</h1>
+<p class="where">{_e(', '.join(x.strip() for x in addr.split(',')[1:]))}</p></div>
+<div class="meta"><p>Prepared {_e(_day(today.isoformat()))}</p>
+<p>Value as of {_e(_day(out.get('effective_date') or today.isoformat()))}</p></div></header>"""]
+
+    f, rec = payload.get("facts") or {}, (payload.get("subject") or {}).get("characteristics") or {}
+    sch = {**rec, **{k: v for k, v in f.items() if v not in (None, "") and k in rec or
+                     k in ("gla_sf", "beds", "baths_full", "baths_half", "bsmt_finished_sf",
+                           "garage_stalls", "garage_type", "year_built", "attachment")
+                     and v not in (None, "")}}
+    premise = out.get("premise") or payload.get("premise")
+    target = f.get("target_condition") or (payload.get("subject") or {}).get("target_condition")
+    now = f.get("condition") or (payload.get("subject") or {}).get("condition")
+    sx = {"condition": target if premise == "arv" else now}
+
+    if mb:
+        label, b = mb
+        finish = f", finished as {COND.get(target, target)}" if premise == "arv" and target else ""
+        conf = CONFIDENCE.get(b.get("grade") or "", "Not graded")
+        why = P.get("confidence_line") or ""
+        prov = ('<p class="flag"><strong>Provisional.</strong> Some comps were rated from their '
+                "listing description because photos were not available.</p>"
+                if out.get("provisional") else "")
+        mao = out.get("investor_mao") or {}
+        side = "".join(f"<div><span>{_e(k)}</span><strong>{_usd(v)}</strong></div>" for k, v in [
+            ("Most to pay for a flip", mao.get("flip")),
+            ("Most to pay to wholesale", mao.get("wholesale"))] if v is not None)
+        parts.append(f"""<section class="value">
+<div><p class="label">{_e(label + finish)}</p><p class="figure">{_usd(b.get('point'))}</p>
+<p class="range">Likely between <strong>{_k(b.get('low'))}</strong> and
+<strong>{_k(b.get('high'))}</strong></p></div>
+<div class="conf"><p><strong>{_e(conf)} confidence</strong>, from {b.get('n_comps')} comps</p>
+<p>{_e(why)}</p>{prov}<div class="side">{side}</div></div></section>""")
+    else:
+        reasons = "".join(f"<li>{_e(plain(r, ctx))}</li>" for r in out.get("escalation_reasons") or [])
+        parts.append('<section class="value none"><div><p class="label">No value yet</p>'
+                     '<p class="range">The tool stopped instead of guessing.</p>'
+                     f"<ul>{reasons}</ul></div></section>")
+
+    facts = {c.get("comp_id"): (c.get("characteristics") or {})
+             for c in deal.get("candidates") or [] if isinstance(c, dict)}
+    comps = (mb[1].get("comps") or []) if mb else []
+    for i in range(0, len(comps), PER_PAGE):
+        parts.append(_grid(sch, sx, comps[i:i + PER_PAGE], facts, len(comps), i))
+    if comps:
+        notes = []
+        for i, c in enumerate(comps):
+            bits = [f"{LINE.get(_line_key(ln.get('line')), str(ln.get('line')))}: "
+                    f"{_signed(ln.get('amount')) or '$0'}" + (f" ({_e(_tidy(ln.get('note')))})"
+                                                              if ln.get("note") else "")
+                    for ln in c.get("lines") or []]
+            w = plain_weight(c.get("weight_reason")) if c.get("weight_reason") else ""
+            notes.append(f"<li><strong>Comp {i + 1}, {_e(_street(c.get('address')))}.</strong> "
+                         f"{_e('; '.join(bits)) if bits else 'No adjustments.'} {_e(w)}</li>")
+        parts.append('<section class="block"><h2>How each comp was adjusted</h2>'
+                     f'<ol class="plainlist">{"".join(notes)}</ol></section>')
+
+    rates = [r for r in out.get("rates_used") or [] if r.get("used") and r.get("value") is not None]
+    if rates:
+        trs = "".join(
+            f"<tr><td>{_e(LINE.get(_line_key(r.get('line')), str(r.get('line'))))}</td>"
+            f"<td class=\"num\">{_e(_rate_text(r))}</td><td>"
+            f"{_e('Measured from ' + format(r['n'], ',') + ' area sales') if r.get('n') else 'Fallback sheet'}"
+            "</td></tr>" for r in rates)
+        parts.append('<section class="block"><h2>What each feature is worth here</h2>'
+                     "<p class=\"sub\">Measured for this house from the area's own recent sales.</p>"
+                     f'<table class="simple"><tbody>{trs}</tbody></table></section>')
+
+    left = [c for c in out.get("candidates") or [] if c.get("status") != "used"]
+    if left:
+        pc = P.get("candidates") or {}
+        trs = "".join(f"<tr><td>{_e(_street(c.get('address')) or 'Unnamed sale')}</td><td>"
+                      f"{_e((pc.get(c.get('comp_id')) or {}).get('text') or plain(c.get('reason'), ctx))}"
+                      "</td></tr>" for c in left)
+        parts.append(f'<section class="block"><h2>Sales looked at and left out ({len(left)})</h2>'
+                     f'<table class="simple"><tbody>{trs}</tbody></table></section>')
+
+    items = [x.get("text") for k in ("flags", "notes", "assumptions") for x in P.get(k) or []]
+    cov = (payload.get("coverage") or {}).get("note")
+    if items or cov:
+        lis = "".join(f"<li>{_e(t)}</li>" for t in _collapse(items))
+        parts.append('<section class="block"><h2>Notes</h2>'
+                     f'<ul class="plainlist">{lis}</ul>{f"<p class=sub>{_e(cov)}</p>" if cov else ""}'
+                     "</section>")
+    parts.append('<footer><p>This is a comp analysis, not an appraisal.</p>'
+                 f"<p>Run {_e(str(out.get('run_id') or '')[:8])}</p></footer>")
+    title = f"Comp report, {_street(addr)}"
+    return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{_e(title)}</title>'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<link rel="stylesheet" href="/static/report.css"></head><body>'
+            '<div class="bar"><button id="save" type="button">Save as PDF or print</button>'
+            '<span>In the print window, choose "Save as PDF".</span></div>'
+            f'<main class="sheet">{"".join(parts)}</main>'
+            '<script src="/static/report.js"></script></body></html>')
+
+
+def _tidy(note: Any) -> str:
+    s = re.sub(r"\s*\(linear\)", "", str(note or ""))
+    s = s.replace("%/mo", "% a month")
+    s = re.sub(r"\bmo\b", "months", s)
+    s = re.sub(r"\bsf\b", "sq ft", s)
+    s = re.sub(r" @ \$?(\d)", r" at $\1", s).replace(" x ", " × ")
+
+    def money(m):
+        v = float(m.group(1).replace(",", ""))
+        return f"${v:,.0f}" if v >= 1000 else f"${v:,.2f}".replace(".00", "")
+    s = re.sub(r"\$(\d[\d,]*(?:\.\d+)?)", money, s)
+    return re.sub(r"(?<![\d$,])\d+\.\d{3,}", lambda m: f"{float(m.group(0)):.2f}", s)
+
+
+def _k(v: Optional[float]) -> str:
+    """Range ends, to the nearest $1,000 like the headline figure."""
+    return "–" if v is None else f"${round(v / 1000) * 1000:,}"
+
+
+def _collapse(items: list) -> list[str]:
+    """'101 Main St: same note' repeated for many sales becomes one line."""
+    groups: dict[str, list[str]] = {}
+    order: list[tuple[str, str]] = []
+    for t in items:
+        m = re.match(r"^(\d[^:]{2,60}): (.+)$", str(t or ""))
+        if m:
+            if m.group(2) not in groups:
+                order.append(("g", m.group(2)))
+            groups.setdefault(m.group(2), []).append(m.group(1))
+        elif t and ("t", str(t)) not in order:
+            order.append(("t", str(t)))
+    out = []
+    for kind, v in order:
+        if kind == "t":
+            out.append(v)
+        elif len(groups[v]) <= 2:
+            out.append(f"{' and '.join(groups[v])}: {v}")
+        else:
+            out.append(f"{len(groups[v])} sales: {v}")
+    return out

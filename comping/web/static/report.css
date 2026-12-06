@@ -1,0 +1,105 @@
+/* Comp report: a paper page. Always light, because it is made to be printed. */
+:root {
+  --ink: #1d1d1f; --soft: #6e6e73; --line: #d2d2d7; --faint: #f5f5f7;
+  --blue: #0071e3; --up: #1a7f37; --down: #c0392b;
+}
+* { box-sizing: border-box; }
+html { background: #e8e8ed; }
+body {
+  margin: 0; color: var(--ink);
+  font: 10.5pt/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+.bar {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 14px;
+  padding: 10px 20px; background: rgba(255, 255, 255, .92); border-bottom: 1px solid var(--line);
+}
+.bar button {
+  font: inherit; font-weight: 600; color: #fff; background: var(--blue); border: 0;
+  border-radius: 8px; padding: 7px 16px; cursor: pointer;
+}
+.bar button:focus-visible { outline: 3px solid rgba(0, 113, 227, .4); outline-offset: 2px; }
+.bar span { color: var(--soft); font-size: 9.5pt; }
+.sheet {
+  width: 10.2in; max-width: 100%; margin: 24px auto 48px; padding: .55in .6in;
+  background: #fff; box-shadow: 0 1px 12px rgba(0, 0, 0, .12);
+}
+p { margin: 0; }
+h1 { margin: 0; font-size: 22pt; line-height: 1.15; font-weight: 700; letter-spacing: -.01em; }
+h2 { margin: 0 0 8px; font-size: 12pt; font-weight: 600; }
+.top {
+  display: flex; justify-content: space-between; align-items: flex-end; gap: 24px;
+  padding-bottom: 12px; border-bottom: 2px solid var(--ink);
+}
+.kicker { color: var(--soft); font-size: 10pt; margin-bottom: 2px; }
+.where { color: var(--soft); font-size: 11pt; }
+.meta { text-align: right; color: var(--soft); font-size: 9.5pt; white-space: nowrap; }
+
+.value {
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 28px;
+  padding: 12px 0; border-bottom: 1px solid var(--line);
+}
+.value .label { color: var(--soft); font-size: 10.5pt; }
+.value .figure {
+  font-size: 30pt; line-height: 1.1; font-weight: 700; letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.value .range { font-size: 11pt; margin-top: 2px; }
+.value .conf { font-size: 10pt; align-self: center; }
+.value .conf p + p { margin-top: 4px; color: var(--soft); }
+.value .flag { color: var(--ink) !important; background: #fff4d6; padding: 6px 9px; border-radius: 6px; }
+.value .side { display: flex; gap: 28px; margin-top: 10px; }
+.value .side:empty { display: none; }
+.value .side span { display: block; color: var(--soft); font-size: 9pt; }
+.value .side strong { font-size: 13pt; font-variant-numeric: tabular-nums; }
+.value.none { grid-template-columns: 1fr; }
+.value.none .label { color: var(--ink); font-size: 18pt; font-weight: 700; }
+.value.none ul { margin: 8px 0 0; padding-left: 18px; }
+
+.block { margin-top: 14px; }
+.sub { color: var(--soft); font-size: 9.5pt; margin: -4px 0 8px; }
+
+table { border-collapse: collapse; width: 100%; }
+.grid { table-layout: fixed; font-size: 8.5pt; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.grid th, .grid td { padding: 3px 5px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.grid tr > th:first-child { width: 13%; text-align: left; font-weight: 500; color: var(--soft); }
+.grid tr:first-child th {
+  text-align: left; font-weight: 600; color: var(--ink); border-bottom: 1.5px solid var(--ink);
+  vertical-align: bottom;
+}
+.grid tr:first-child th span { font-weight: 400; color: var(--soft); }
+.grid .subj { width: 13%; background: var(--faint); }
+.grid td.adj { text-align: right; white-space: nowrap; width: 7%; color: var(--ink); }
+.grid td + td.adj { border-right: 1px solid var(--line); }
+.grid tr td.adj:last-child { border-right: 0; }
+.grid tr.sum td, .grid tr.sum th { border-top: 1.5px solid var(--ink); }
+.grid tr.total td, .grid tr.total th { background: var(--faint); font-size: 10pt; }
+.grid tr.total th { color: var(--ink) !important; font-weight: 600 !important; }
+
+.simple { font-size: 9.5pt; }
+.simple td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.simple td:first-child { width: 30%; font-weight: 500; }
+.simple td.num { white-space: nowrap; font-variant-numeric: tabular-nums; width: 26%; }
+.plainlist { margin: 0; padding-left: 18px; font-size: 9.5pt; }
+.plainlist li { margin-bottom: 5px; break-inside: avoid; }
+
+footer {
+  display: flex; justify-content: space-between; margin-top: 26px; padding-top: 8px;
+  border-top: 1px solid var(--line); color: var(--soft); font-size: 9pt;
+}
+
+@page { size: letter landscape; margin: .45in; }
+@media print {
+  html { background: #fff; }
+  .bar { display: none; }
+  .sheet { width: auto; margin: 0; padding: 0; box-shadow: none; }
+  .grid-block, .value, .top { break-inside: avoid; }
+  h2 { break-after: avoid; }
+  .simple tr { break-inside: avoid; }
+}
+@media (max-width: 760px) {
+  .sheet { padding: 20px 16px; margin: 0; }
+  .value { grid-template-columns: 1fr; gap: 12px; }
+  .grid-block { overflow-x: auto; }
+  .grid { min-width: 720px; }
+}

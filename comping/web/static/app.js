@@ -453,7 +453,8 @@
     const sub = [town(d.address), d.premise === "arv" ? "After repairs" : "As it sits",
       d.counts.area_sales ? `${d.counts.candidates} nearby sales checked` : null].filter(Boolean).join(", ");
     main.replaceChildren(h("div", { class: "page" }, [
-      h("header", { class: "title-row" }, h("div", {}, h("h1", { class: "title" }, street(d.address)), h("p", { class: "subtitle" }, sub))),
+      h("header", { class: "title-row" }, [h("div", {}, h("h1", { class: "title" }, street(d.address)), h("p", { class: "subtitle" }, sub)),
+        out && !jobUp ? h("a", { class: "btn", href: `/report/${encodeURIComponent(d.slug)}`, target: "_blank", rel: "noopener" }, "Export report") : null].filter(Boolean)),
       hero,
       !jobUp && d.needs.length && mb ? answerCard(d, mb) : null,
       factsCard(d),

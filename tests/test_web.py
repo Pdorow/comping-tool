@@ -340,3 +340,74 @@ def test_running_step_carries_expectation_and_elapsed(tmp_path):
     _wait(job)
     st = job.to_dict()["steps"]
     assert st[1]["expect"] == "A few seconds" and all(s["state"] == "done" for s in st)
+
+
+# --- printable comp report ---------------------------------------------------
+
+def _report_inputs():
+    comp = {"comp_id": "c01", "address": "101 Test St, Testville, WI", "sale_price": 214800,
+            "contract_date": "2026-04-01", "distance_mi": 0.3, "condition": "C3",
+            "adjusted": 222067, "net": 7267, "gross_pct": 0.034, "weight": 1.0,
+            "weight_reason": None,
+            "lines": [{"line": "time", "amount": 2600, "note": "0.61%/mo x 2.00 mo"},
+                      {"line": "gla", "amount": 4667, "note": "+50 sf @ 93.3333"}]}
+    out = {"run_id": "abcdef123456", "premise": "as_is", "effective_date": "2026-06-01",
+           "market_as_is": {"point": 222000, "low": 218961, "high": 226459, "grade": "B",
+                            "n_comps": 1, "comps": [comp]},
+           "rates_used": [{"line": "gla", "unit": "usd_per_sf", "value": 93.33, "n": 396,
+                           "used": True}],
+           "candidates": [{"comp_id": "c01", "address": "101 Test St", "status": "used"},
+                          {"comp_id": "c13", "address": "113 Test St", "status": "rejected",
+                           "reason": "quit claim deed"}]}
+    payload = {"slug": "x", "address": "437 Sample St, Testville, WI", "premise": "as_is",
+               "facts": {"gla_sf": 1500, "condition": "C3"},
+               "subject": {"characteristics": {"gla_sf": 1500, "beds": 3}, "condition": "C3"},
+               "run": out, "plain": {"candidates": {"c13": {"text": "A quit claim deed."}}}}
+    deal = {"candidates": [{"comp_id": "c01", "seller_name": "Jane Privateowner",
+                            "remarks": "Seller: Jane Privateowner, motivated",
+                            "characteristics": {"gla_sf": 1450, "beds": 3}}]}
+    return payload, deal
+
+
+def test_report_shows_value_comps_adjustments_and_left_out_sales():
+    from comping.web.report import render_report
+    page = render_report(*_report_inputs())
+    for want in ("437 Sample St", "$222,000", "$219,000", "$226,000", "Good confidence",
+                 "101 Test St", "$214,800", "1,450 sq ft", "+$2,600", "+$4,667", "$222,067",
+                 "0.61% a month × 2.00 months", "at $93.33", "$93 a sq ft",
+                 "113 Test St", "A quit claim deed.",
+                 "This is a comp analysis, not an appraisal."):
+        assert want in page, want
+    assert "Privateowner" not in page and "motivated" not in page     # no owner names, no remarks
+    assert page.lower().count("appraisal") == 1
+    assert "Year built" not in page                                   # unknown for everyone
+
+
+def test_report_without_a_value_says_why_and_many_notes_collapse():
+    from comping.web.report import _collapse, render_report
+    payload, deal = _report_inputs()
+    payload["run"] = {"run_id": "r", "premise": "as_is", "escalation_reasons": ["x"],
+                      "candidates": []}
+    page = render_report(payload, deal)
+    assert "No value yet" in page and "Comps and adjustments" not in page
+    assert _collapse(["1 A St: same", "2 B St: same", "3 C St: same", "other", "other"]) == [
+        "3 sales: same", "other"]
+
+
+def test_report_route_is_local_only(tmp_path):
+    app, _ = _app(tmp_path, [])
+    srv = web.make_server(app, 0)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        def call(path, headers):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers)
+            try:
+                return urllib.request.urlopen(req).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        assert call("/report/no-such-house", {}) == 400
+        assert call("/report/no-such-house", {"Host": "evil.example"}) == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()

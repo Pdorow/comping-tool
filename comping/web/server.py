@@ -400,6 +400,13 @@ class App:
             "job": job.to_dict() if job else None,
         }
 
+    def report(self, slug: str) -> str:
+        """The printable comp report for the deal's latest run."""
+        from comping.web.report import render_report
+        payload = self.get_deal(slug)
+        deal = self._read_json(self.deal_dir(slug) / "deal.json") or {}
+        return render_report(payload, deal)
+
     @staticmethod
     def _comps(deal: dict) -> dict:
         from comping.models import Comp
@@ -719,6 +726,10 @@ def make_handler(app: App, port_ref: list):
                 m = re.match(r"^/api/deals/([^/]+)$", path)
                 if m:
                     return self._json(app.get_deal(m.group(1)))
+                m = re.match(r"^/report/([^/]+)$", path)
+                if m:
+                    return self._send(200, app.report(m.group(1)).encode(),
+                                      "text/html; charset=utf-8")
                 return self._json({"error": "not found"}, 404)
             except BadRequest as e:
                 return self._json({"error": str(e)}, 400)

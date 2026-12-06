@@ -166,3 +166,92 @@ def apply_review(yaml_path: str, store: Optional[Store] = None) -> dict:
             run["reviewer_notes"] = "; ".join(x for x in (run.get("reviewer_notes"), note) if x)
             store.save_run(run)
     return {"run_id": run_id, "applied": applied, "skipped": skipped, "errors": errors}
+
+
+# ------------------------------------------------------------ owner knowledge
+# The interface lets the owner rate a sale's condition from what they know
+# (they have been inside, know the flipper, saw it listed). Stored as a human
+# rating, so every later run uses it; recorded as "owner knowledge" with the
+# date and an optional note.
+
+OWNER_SOURCE = "owner knowledge"
+OWNER_NOTE_MAX = 200
+HUMAN = ("human_confirmed", "human_changed")
+
+
+class RatingConflict(ValueError):
+    """A photo or human rating exists with a different condition and the
+    caller did not ask to replace it."""
+
+    def __init__(self, existing: dict):
+        self.existing = existing
+        super().__init__("a rating already exists")
+
+
+def describe_rating(stored: Optional[dict]) -> Optional[dict]:
+    """{condition, status, kind, note, rated_on} of a stored rating, kind being
+    photos / owner / reviewer, else None."""
+    if not stored:
+        return None
+    r = stored.get("rating") or {}
+    st = stored.get("rating_status")
+    kind = ("owner" if r.get("source") == OWNER_SOURCE else
+            "reviewer" if st in HUMAN else "photos")
+    return {"condition": r.get("condition_rating"), "status": st, "kind": kind,
+            "note": r.get("note"), "rated_on": r.get("rated_on") or
+            str(stored.get("created_at") or "")[:10] or None}
+
+
+def set_owner_rating(store: Store, comp, condition: str, note: Optional[str] = None, *,
+                     replace: bool = False, today: Optional[str] = None) -> dict:
+    """Store the owner's condition rating for a comp's sale. Never overwrites a
+    photo or reviewer rating with a different condition unless replace=True
+    (RatingConflict otherwise); the owner may change their own rating freely.
+    Returns describe_rating() of the new rating."""
+    from datetime import date as _date
+    if condition not in CONDITIONS:
+        raise ValueError(f"condition must be one of {', '.join(CONDITIONS)}")
+    note = " ".join(str(note or "").split())[:OWNER_NOTE_MAX] or None
+    today = today or _date.today().isoformat()
+    key = listing_key(comp)
+    stored = store.get_rating(comp.comp_id, key)
+    prev = describe_rating(stored)
+    if (prev and prev["kind"] != "owner" and prev["condition"]
+            and prev["condition"] != condition and not replace):
+        raise RatingConflict(prev)
+    base = dict((stored or {}).get("rating") or {})
+    photo = (prev["condition"] if prev and prev["kind"] == "photos" else
+             ((base.get("replaced") or {}).get("rating") or {}).get("condition_rating"))
+    changed = bool(photo and photo != condition)       # differs from the photo rating
+    rating = {"condition_rating": condition,
+              # the owner's own knowledge of the sale is direct evidence, not a
+              # weak guess, so it passes the ARV evidence rule (R23)
+              "condition_confidence": "inferred_strong",
+              "finish_tier": base.get("finish_tier") or getattr(comp, "finish_tier", None),
+              "rationale": [f"{OWNER_SOURCE} {today}" + (f": {note}" if note else "")],
+              "source": OWNER_SOURCE, "rated_on": today, "note": note}
+    if prev and prev["kind"] == "photos":       # kept, so clearing restores it
+        rating["replaced"] = {k: stored.get(k) for k in
+                              ("rating", "rating_status", "prompt_version", "model")}
+    elif base.get("replaced"):                  # owner re-rates: keep the photo rating
+        rating["replaced"] = base["replaced"]
+    reason = f"{OWNER_SOURCE} {today}" + (f": {note}" if note else "")
+    store.save_rating(comp.comp_id, key, rating,
+                      rating_status="human_changed" if changed else "human_confirmed",
+                      reviewer_reason=reason)
+    return describe_rating(store.get_rating(comp.comp_id, key))
+
+
+def clear_owner_rating(store: Store, comp) -> bool:
+    """Remove the owner's rating (only one the owner gave in the interface)."""
+    key = listing_key(comp)
+    d = describe_rating(store.get_rating(comp.comp_id, key))
+    if not d or d["kind"] != "owner":
+        return False
+    old = (store.get_rating(comp.comp_id, key)["rating"] or {}).get("replaced")
+    if old and old.get("rating"):
+        store.save_rating(comp.comp_id, key, old["rating"], prompt_version=old.get("prompt_version"),
+                          model=old.get("model"), rating_status=old.get("rating_status") or "auto")
+    else:
+        store.delete_rating(comp.comp_id, key)
+    return True

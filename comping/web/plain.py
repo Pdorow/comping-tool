@@ -87,12 +87,12 @@ def _r1(m, ctx):
     unrated = ctx.get("unrated") or []
     if unrated and len(unrated) <= 4:
         parts.append(f"{_join(unrated)} {'have' if len(unrated) > 1 else 'has'} no condition "
-                     "rating (only the assessor card was read). Tell it "
-                     f"{'their' if len(unrated) > 1 else 'its'} condition, or open the "
-                     "listing photos")
+                     "rating (only the assessor card was read). Use Set condition next to "
+                     f"{'them' if len(unrated) > 1 else 'it'} below if you know how "
+                     f"{'they' if len(unrated) > 1 else 'it'} looked when sold")
     elif unrated:
         parts.append(f"{len(unrated)} nearby sales have no condition rating (listed under "
-                     "Left out). Rate the closest ones, or open their listing photos")
+                     "Left out). Use Set condition on the closest ones you know")
     if not unrated and not step:
         parts.append("Widen the search or look at the sales shown as context")
     return ". ".join(_sentence(p).rstrip(".") for p in parts) + "."
@@ -183,8 +183,8 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
                   f"{float(m.group(2)):,.0f} sf"),
     (re.compile(r"^R5 GLA unknown"), lambda m, c: "Its size is unknown"),
     (re.compile(r"^condition from the assessor prior only"),
-     lambda m, c: "No condition rating: its listing and photos were never opened, only the "
-                  "assessor card was read"),
+     lambda m, c: "No condition rating yet: only the assessor card was read, not the "
+                  "listing photos"),
     (re.compile(r"^no condition rating at sale"), lambda m, c: "No condition rating from the time it sold"),
     (re.compile(r"^condition (C\d) differs from the subject's (C\d) and there is no supported rate"), _step),
     (re.compile(r"^KB 6\.2 condition (C\d) is more than one step from the subject's (C\d)"),

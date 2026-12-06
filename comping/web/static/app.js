@@ -4,7 +4,8 @@
   const main = document.getElementById("main");
   const list = document.getElementById("deal-list");
   const foot = document.getElementById("rail-foot");
-  const S = { deals: [], selected: null, deal: null, open: new Set(), formError: null, env: {} };
+  const S = { deals: [], selected: null, deal: null, open: new Set(), formError: null, env: {},
+    rate: null };   // rate: {cid, condition, note, replace, error, existing, busy} while a sale is being rated
 
   const CONDITIONS = [
     ["", "Let the tool decide"],
@@ -180,7 +181,8 @@
             h("span", {}, lineName(l.line)), h("span", { class: "amt " + (l.amount >= 0 ? "up" : "down") }, signed(l.amount)),
             h("span", { class: "why" }, l.note || "")])),
           (c.lines || []).length ? null : h("span", { class: "minor" }, "No adjustments."),
-          h("p", { class: "minor" }, "Weight: ", say(W[c.comp_id], c.weight_reason)))));
+          h("p", { class: "minor" }, "Weight: ", say(W[c.comp_id], c.weight_reason)),
+          rateBox(S.deal, c.comp_id))));
       }
     });
     return h("table", {}, h("thead", {}, h("tr", {},
@@ -215,7 +217,70 @@
     return h("section", { class: "block" }, h("h2", {}, "Sales it looked at and left out"),
       h("table", {}, h("tbody", {}, rows.map((c) => h("tr", {},
         h("td", { class: "who" }, street(c.address) || c.comp_id, h("span", { class: "minor" }, c.status === "support_only" ? "Shown as context only" : "Rejected")),
-        h("td", {}, h("span", { class: "minor" }, say(C[c.comp_id], c.reason))))))));
+        h("td", {}, h("span", { class: "minor" }, say(C[c.comp_id], c.reason)), rateBox(S.deal, c.comp_id)))))));
+  }
+
+  // ---------- rate a sale's condition (owner knowledge)
+  const condLabel = (c) => COND_NAME[c] || c || "unknown";
+  async function saveRating(deal, body) {
+    S.rate.busy = true; S.rate.error = null; renderMain();
+    const r = await fetch(`/api/deals/${deal.slug}/rate`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Comping-Token": TOKEN },
+      body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({ error: "The tool did not answer." }));
+    if (r.status === 409) { Object.assign(S.rate, { busy: false, existing: j.existing }); renderMain(); return; }
+    if (!r.ok) { Object.assign(S.rate, { busy: false, error: j.error || "Something went wrong." }); renderMain(); return; }
+    S.rate = null;
+    await loadDeal(deal.slug);
+  }
+  function rateBox(deal, cid) {
+    const info = (deal.ratings || {})[cid];
+    if (!info) return null;
+    const cur = info.rating, R = S.rate && S.rate.cid === cid ? S.rate : null;
+    const busy = deal.job && deal.job.state === "running";
+    const mine = cur && cur.kind === "owner";
+    const status = cur ? h("span", { class: "rated " + cur.kind },
+      cur.kind === "owner" ? `Your rating: ${condLabel(cur.condition)}` + (cur.rated_on ? `, ${when(cur.rated_on)}` : "")
+        : cur.kind === "photos" ? `Rated from photos: ${condLabel(cur.condition)}` : `Reviewed: ${condLabel(cur.condition)}`,
+      cur.note ? h("q", {}, cur.note) : null) : null;
+    if (!R) {
+      return h("div", { class: "ratebox" }, status,
+        h("button", { type: "button", class: "linkish", disabled: busy || null,
+          onclick: () => { S.rate = { cid, condition: (cur && cur.condition) || info.guess || "", note: (mine && cur.note) || "" }; renderMain(); } },
+          cur ? "Change" : "Set condition"),
+        mine ? h("button", { type: "button", class: "linkish", disabled: busy || null,
+          onclick: () => { S.rate = { cid }; saveRating(deal, { comp_id: cid, condition: null }); } }, "Remove") : null);
+    }
+    const sel = h("select", { name: "rate-condition", "aria-label": "Condition when it sold",
+      onchange: (e) => { R.condition = e.target.value; R.existing = null; } },
+      CONDITIONS.slice(1).map(([v, t]) => h("option", { value: v, selected: v === R.condition || null }, t)));
+    if (!R.condition) sel.selectedIndex = -1;
+    const note = h("input", { type: "text", name: "rate-note", maxlength: "200", value: R.note || "",
+      placeholder: "Optional: how you know (I was inside, saw the listing…)", autocomplete: "off",
+      oninput: (e) => { R.note = e.target.value; } });
+    const ev = [];
+    if (info.guess) ev.push(h("p", {}, `The tool guessed ${condLabel(info.guess)} from the ${info.guess_source || "records"}`,
+      info.evidence.length ? ": " : ".", info.evidence.length ? h("span", { class: "quotes" }, info.evidence.join(" · ")) : null));
+    if (info.remarks) ev.push(h("details", { class: "fold small" }, h("summary", {}, "Listing text"), h("p", {}, info.remarks)));
+    const over = R.existing || (cur && cur.kind !== "owner" && R.condition && R.condition !== cur.condition ? cur : null);
+    return h("div", { class: "ratebox open" },
+      h("p", { class: "ask" }, "What condition was it in when it sold?"),
+      ev.length ? h("div", { class: "evidence" }, ev) : h("p", { class: "minor" }, "No listing text or assessor notes for this sale."),
+      h("div", { class: "row" }, sel, note),
+      over ? h("label", { class: "warn" }, h("input", { type: "checkbox", name: "rate-replace", checked: R.replace || null,
+        onchange: (e) => { R.replace = e.target.checked; } }),
+        ` It is already rated ${condLabel(over.condition)}` + (over.kind === "photos" ? " from its photos" : over.kind === "owner" ? " by you" : " by a reviewer")
+        + `. Replace that with ${condLabel(R.condition)}?`) : null,
+      R.error ? h("p", { class: "error" }, R.error) : null,
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "primary small", disabled: R.busy || busy || null,
+          onclick: () => {
+            if (!R.condition) { R.error = "Pick a condition."; renderMain(); return; }
+            if (over && !R.replace) { R.error = "Tick the box to replace the existing rating."; renderMain(); return; }
+            saveRating(deal, { comp_id: cid, condition: R.condition, note: R.note, replace: !!R.replace });
+          } }, R.busy ? "Saving…" : "Save and value again"),
+        h("button", { type: "button", class: "linkish", onclick: () => { S.rate = null; renderMain(); } }, "Cancel")),
+      h("p", { class: "minor" }, "Saved as your own knowledge with today's date. The house is valued again from saved sales; PropStream is not contacted."));
   }
 
   // ---------- facts form

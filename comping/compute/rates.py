@@ -120,12 +120,32 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
     # the kind of house selling can change over the window (a new subdivision
     # closing out late looks like a rising market): control for lot size and
     # year built when nearly every sale has them
+    # when nearly every sale has them; as the feature model does, a control on
+    # at least 80% of the sales is kept and the few sales without it are left
+    # out of the fit
     ctrl = []
     if n >= 30:
+        keep_ix = []
         for i, name in ((0, "ln(lot)"), (1, "year built")):
-            col = [e[i] for e in extra]
-            if all(v is not None for v in col) and float(np.var(col)) > 0.0:
-                ctrl.append((name, col))
+            have = [e[i] is not None for e in extra]
+            if sum(have) >= 0.8 * n:
+                keep_ix.append((i, name))
+        rows = [k for k in range(n) if all(extra[k][i] is not None for i, _ in keep_ix)]
+        if keep_ix and len(rows) >= 30 and len(rows) < n:
+            res["control_rows_dropped"] = n - len(rows)
+            xs = [xs[k] for k in rows]
+            ys = [ys[k] for k in rows]
+            gs = [gs[k] for k in rows]
+            extra = [extra[k] for k in rows]
+            n = len(xs)
+            notes.append(f"{res['control_rows_dropped']} sale(s) without lot size or year built "
+                         "left out of the trend fit")
+        if len(rows) >= 30:
+            for i, name in keep_ix:
+                col = [e[i] for e in extra]
+                if float(np.var(col)) > 0.0:
+                    ctrl.append((name, col))
+        res["n"] = n
     if n >= 6 and float(np.var(gs)) > 0.0:
         cols = [np.ones(n), np.asarray(xs), np.asarray(gs)] + [np.asarray(c) for _, c in ctrl]
         X = np.column_stack(cols)

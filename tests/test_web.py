@@ -431,7 +431,7 @@ def test_report_reads_as_a_paper_document():
                            "come from public records."}]})
     page = render_report(payload, deal)
     assert "Confirming the condition of 101 Test St would raise it." in page
-    assert "101 Test St was rated from records" in page
+    assert "101 Test St was rated from its listing description" in page
     assert "Provisional: check" not in page
     assert "Using the owner&#x27;s size of 1,344" in page
     assert "The owner supplied: size and year built." in page
@@ -475,3 +475,14 @@ def test_report_names_built_in_finish_steps_plainly():
     assert "Finish level, Updated, move-in ready to fully remodeled" in page
     assert "7% of price" in page and "Typical figure, not measured here" in page
     assert "% pct" not in page
+
+
+def test_report_feature_subtitle_admits_typical_figures():
+    from comping.web.report import render_report
+    payload, deal = _report_inputs()
+    page = render_report(payload, deal)
+    assert "own recent sales.<" in page and "typical figures" not in page
+    payload["run"]["rates_used"].append({"line": "cond:C3->C2", "unit": "pct", "value": 7.0,
+                                         "source": "default", "used": True})
+    page = render_report(payload, deal)
+    assert "the rest are typical figures" in page

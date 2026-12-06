@@ -165,8 +165,16 @@ def test_confidence_line_says_why_and_what_would_raise_it():
                   comp("ps1854064606-2025-06-18", "410 E 3rd Ave, Elkhorn, WI", "human_confirmed", "2025-05-09"),
                   comp("ps1854074096-2025-07-21", "425 Patricia St, Elkhorn, WI", "human_confirmed", "2025-06-11")]}}
     assert confidence_line(out) == (
-        "Fair because 418 E 3rd Ave is rated only from records, not photos, two comps sold over a year ago "
+        "Fair because 418 E 3rd Ave is rated only from its listing description, not photos, two comps sold over a year ago "
         "and only 3 comps qualified. Rating 418 E 3rd Ave yourself would raise it.")
     assert plain_run(out)["confidence"]["text"].startswith("Fair because")
     out["arv"]["grade"] = None
     assert confidence_line(out) is None
+
+
+def test_provisional_is_said_once_in_notes():
+    from comping.web.plain import plain_run
+    out = {"notes": ["PROVISIONAL: condition ratings from listing text (no photos); grade capped at C",
+                     "status needs_review: PROVISIONAL value (no photo condition ratings)"]}
+    texts = [x["text"] for x in plain_run(out)["notes"]]
+    assert sum(t.startswith("Provisional") for t in texts) == 1

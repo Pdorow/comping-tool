@@ -285,7 +285,7 @@
   function tidy(note) {
     return String(note || "").replace(/\s*\(linear\)/, "")
       .replace(/\b(C[1-6])\s*->\s*(C[1-6])\b/g, (m, a, b) => `${COND[a]} to ${(COND[b] || b).toLowerCase()}`).replace(/(\d+\.\d{3,})/g, (m) => String(Math.round(Number(m) * 100) / 100))
-      .replace(/%\/mo\b/g, "% a month").replace(/\bmo\b/g, "months").replace(/\bsf\b/g, "sq ft").replace(/ @ (\d)/g, " at $$$1").replace(/ x /g, " × ");
+      .replace(/%\/mo\b/g, "% a month").replace(/\bmo\b/g, "months").replace(/\bbsmt\b/g, "basement").replace(/\bsf\b/g, "sq ft").replace(/ @ (\d)/g, " at $$$1").replace(/ x /g, " × ");
   }
   function compsTab(d, b) {
     const P = d.plain || {};

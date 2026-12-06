@@ -1,6 +1,8 @@
 """Best-effort mode: always give a value when any comp qualifies, with the
 assumptions flagged and the confidence lowered, instead of stopping to ask.
 Strict mode (the default for run_deal) is covered by test_pipeline.py."""
+import copy
+
 import pytest
 
 from _synth import TRUE_ARV, FakeRater, arv_deal
@@ -171,3 +173,30 @@ def test_no_trend_data_does_not_stop_a_best_effort_run(store):
     out = run_deal(_be(deal), store, rater=FakeRater())
     assert out["arv"] is not None, out["escalation_reasons"]
     assert any("not adjusted for time" in f for f in out["flags"])
+
+
+def test_stale_card_zero_basement_with_finished_listing_is_unknown_not_zero(store):
+    deal = arv_deal()
+    for k in ("characteristics", "post_rehab"):
+        deal["subject"][k]["bsmt_finished_sf"] = 400
+    stale = deal["candidates"][0]
+    stale["characteristics"]["bsmt_finished_sf"] = 0
+    stale["remarks"] = "Updated ranch. Finished lower level with rec room and wet bar."
+    plain_zero = deal["candidates"][1]
+    plain_zero["characteristics"]["bsmt_finished_sf"] = 0
+    plain_zero["remarks"] = "Full basement ready to be finished."
+    strict = run_deal(copy.deepcopy(deal), store, rater=FakeRater())
+    out = run_deal(_be(deal), store, rater=FakeRater())
+    a = out["arv"]
+    assert a is not None, out["escalation_reasons"]
+    rows = {c["comp_id"]: c for c in a["comps"]}
+    assert stale["comp_id"] in rows and plain_zero["comp_id"] in rows
+    assert not any(l["line"] == "bsmt_finish" for l in rows[stale["comp_id"]]["lines"])
+    assert any(l["line"] == "bsmt_finish" and l["amount"] > 0
+               for l in rows[plain_zero["comp_id"]]["lines"])
+    assert any("treated as unknown" in n for n in out["notes"])
+    assert any("not adjusted because a record does not show it: bsmt_finish" in f
+               for f in out["flags"])
+    srows = {c["comp_id"]: c for c in (strict["arv"] or {}).get("comps", [])}
+    if stale["comp_id"] in srows:            # strict mode keeps the card's 0
+        assert any(l["line"] == "bsmt_finish" for l in srows[stale["comp_id"]]["lines"])

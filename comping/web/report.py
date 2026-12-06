@@ -349,6 +349,7 @@ def _tidy(note: Any) -> str:
                lambda m: f"{COND[m.group(1)]} to {COND[m.group(2)]}".lower().capitalize(), s)
     s = s.replace("%/mo", "% a month")
     s = re.sub(r"\bmo\b", "months", s)
+    s = re.sub(r"\bbsmt\b", "basement", s)
     s = re.sub(r"\bsf\b", "sq ft", s)
     s = re.sub(r" @ \$?(\d)", r" at $\1", s).replace(" x ", " × ")
 

@@ -335,6 +335,12 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
      lambda m, c: f"Typical figures, not ones measured from local sales, were used for "
                   f"{_join([line(x) for x in m.group(1).split(', ')])}, which caps confidence "
                   f"at {m.group(2)}"),
+    (re.compile(r"^this house's condition today is not known and was taken as typical: cap (\w)"),
+     lambda m, c: "This house's condition today is not known, so it was taken as typical, which "
+                  f"caps confidence at {m.group(1)}"),
+    (re.compile(r"^(\d+) comp\(s\) outside the usual size band: cap (\w)"),
+     lambda m, c: f"{m.group(1)} comp{'s' if m.group(1) != '1' else ''} outside the usual size "
+                  f"range, which caps confidence at {m.group(2)}"),
     (re.compile(r"^(\d+) comp\(s\) have no condition evidence and were taken as typical: cap (\w)"),
      lambda m, c: f"{m.group(1)} comp{'s have' if m.group(1) != '1' else ' has'} nothing on record "
                   f"about condition and {'were' if m.group(1) != '1' else 'was'} taken as "
@@ -413,8 +419,22 @@ def _one(piece: str, ctx: dict) -> str:
     for pat, fn in PIECES:
         m = pat.search(piece)
         if m:
-            return _sentence(fn(m, ctx))
-    return fallback(piece, ctx)
+            return _plurals(_sentence(fn(m, ctx)))
+    return _plurals(fallback(piece, ctx))
+
+
+_WORD_S = re.compile(r"\b(\d[\d,]*) (\w+)\(s\)")
+
+
+def _plurals(t: str) -> str:
+    """'1 sale(s) show' -> '1 sale shows'; '4 comp(s)' -> '4 comps'."""
+    def one(m):
+        n = m.group(1)
+        return f"{n} {m.group(2)}" if n == "1" else f"{n} {m.group(2)}s"
+    t = _WORD_S.sub(one, t)
+    t = re.sub(r"\b1 sale (show|have|differ)\b",
+               lambda m: "1 sale " + {"show": "shows", "have": "has", "differ": "differs"}[m.group(1)], t)
+    return re.sub(r"\bfinished basement sf\b", "finished basement", t)
 
 
 def plain(text: Optional[str], ctx: Optional[dict] = None, split: bool = False) -> str:

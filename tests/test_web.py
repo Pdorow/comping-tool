@@ -486,3 +486,15 @@ def test_report_feature_subtitle_admits_typical_figures():
                                          "source": "default", "used": True})
     page = render_report(payload, deal)
     assert "the rest are typical figures" in page
+
+
+def test_report_basement_line_in_words():
+    from comping.web.report import render_report
+    payload, deal = _report_inputs()
+    c = payload["run"]["market_as_is"]["comps"][0]
+    c["lines"].append({"line": "bsmt_finish", "amount": 13074, "note": "+600 finished bsmt sf @ 21.7906"})
+    payload["run"]["rates_used"].append({"line": "bsmt_finish", "unit": "usd_per_sf", "value": 21.79,
+                                         "source": "default", "used": True})
+    page = render_report(payload, deal)
+    assert "+600 finished basement sq ft at $21.79" in page and "bsmt" not in page
+    assert "Typical figure, not measured here" in page

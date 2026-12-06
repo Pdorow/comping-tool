@@ -117,6 +117,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .needs h2 { display: flex; align-items: center; gap: 10px; }
 .badge { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 13px; background: var(--orange); color: #fff; font: 700 14px var(--font); }
 .asks { list-style: none; margin-top: 16px; border-top: 1px solid var(--sep); }
+.needs h3.group { margin-top: 22px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.needs h3.group + .asks { margin-top: 8px; }
 .ask { padding: 16px 0; border-bottom: 1px solid var(--sep); display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 260px); gap: 4px 20px; align-items: center; }
 .ask .q { font-weight: 600; }
 .ask .why { grid-column: 1; color: var(--text-2); font-size: 13px; }

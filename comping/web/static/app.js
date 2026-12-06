@@ -154,12 +154,15 @@
         h("input", { class: "input", autocomplete: "off", "aria-label": "Planned work", value: S.answers["fact:scope_notes"] ?? "",
           oninput: (e) => answer("fact:scope_notes", e.target.value.trim()) }), true) : null];
     if (n.kind === "lower_target") {
-      const on = S.answers["fact:target_condition"] === n.to;
-      return li(`No recent sale nearby sold as "${n.from_name}".`,
-        `${n.count} nearby sale${n.count === 1 ? " was" : "s were"} "${n.to_name}" (${n.examples.join(", ")}). Valuing at that level gives a floor: your finished house should be worth at least that. You can change it back under Edit.`,
-        h("label", { class: "toggle" + (on ? " on" : "") },
-          h("input", { type: "checkbox", checked: on || null, onchange: (e) => { answer("fact:target_condition", e.target.checked ? n.to : ""); renderMain(); } }),
-          h("span", {}, `Value it as "${n.to_name}"`)));
+      // A setting of this house, so it is a picker of its own finish level, not a tick box among the comp questions.
+      const cur = S.answers["fact:target_condition"] || n.from;
+      const floor = n.to > n.from ? " That gives a floor: finished to a higher level, it should be worth at least that." : "";
+      return li("What finish level should this house be valued at?",
+        `It is set to "${n.from_name}", and no recent sale nearby was in that shape, so there is nothing to compare it with. ${n.count} nearby sale${n.count === 1 ? " was" : "s were"} "${n.to_name}" (${n.examples.join(", ")}), so it can be valued at that level now.${floor}`,
+        h("select", { class: "input", name: "t", "aria-label": "Finish level to value this house at",
+          onchange: (e) => answer("fact:target_condition", e.target.value === n.from ? "" : e.target.value) },
+          CONDITIONS.map(([v, t]) => h("option", { value: v, selected: cur === v },
+            v === n.to ? `${t} (${n.count} sale${n.count === 1 ? "" : "s"})` : v === n.from ? `${t} (no sales)` : t))));
     }
     if (n.kind === "rate") {
       const key = "rate:" + n.comp_id;
@@ -181,12 +184,15 @@
           S.error ? h("span", { class: "err", role: "alert" }, S.error) : null));
     }
     const asks = needs.filter((n) => n.kind !== "text").length;
+    const groups = [["About this house", needs.filter((n) => n.kind !== "rate" && n.kind !== "text")],
+      ["About nearby sales. It needs 3 whose condition at sale is known.", needs.filter((n) => n.kind === "rate")],
+      ["Also", needs.filter((n) => n.kind === "text")]];
     return h("section", { class: "card needs" },
-      h("h2", {}, h("span", { class: "badge" }, String(needs.length)), asks ? "The tool needs your help to value this house" : "The tool could not value this house"),
-      h("p", { class: "hint" }, !asks ? "Here is what stopped it." : needs.some((n) => n.kind === "rate")
-        ? "It needs 3 comps whose condition at sale is known. Answer what you can, then update."
-        : "Answer what you can, then update."),
-      h("ul", { class: "asks" }, needs.map(askRow)),
+      h("h2", {}, h("span", { class: "badge" }, String(asks || needs.length)), asks ? "The tool needs your help to value this house" : "The tool could not value this house"),
+      h("p", { class: "hint" }, !asks ? "Here is what stopped it." : "Answer what you can, then update."),
+      groups.map(([title, items]) => items.length ? [
+        title !== "Also" || groups[0][1].length || groups[1][1].length ? h("h3", { class: "group" }, title) : null,
+        h("ul", { class: "asks" }, items.map(askRow))] : null),
       asks ? h("div", { class: "go" },
         h("button", { class: "btn primary large", id: "update-btn", type: "button", disabled: S.busy || !Object.keys(S.answers).length, onclick: submitAnswers }, "Update value"),
         S.error ? h("span", { class: "err", role: "alert" }, S.error) : null) : null);

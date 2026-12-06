@@ -56,6 +56,14 @@ class BadRequest(ValueError):
     pass
 
 
+class Conflict(Exception):
+    """A photo or human rating exists with a different condition."""
+
+    def __init__(self, existing: dict):
+        self.existing = existing
+        super().__init__("conflict")
+
+
 def slugify(address: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", (address or "").lower()).strip("-")
     return s[:120] or "deal"
@@ -324,6 +332,7 @@ class App:
         store = self._store()
         try:
             run = self._last_run(d, meta, store)
+            ratings = self._ratings(deal, store)
         finally:
             store.close()
         job = self.jobs.get(slug)
@@ -343,9 +352,76 @@ class App:
                        "area_sales_rejected": len(deal.get("area_sales_rejected") or [])},
             "run": (run or {}).get("output") if run else None,
             "plain": plain_run((run or {}).get("output") or {}) if run else None,
+            "ratings": ratings,
             "run_meta": self._run_summary(run),
             "job": job.to_dict() if job else None,
         }
+
+    @staticmethod
+    def _comps(deal: dict) -> dict:
+        from comping.models import Comp
+        out = {}
+        for c in deal.get("candidates") or []:
+            if isinstance(c, dict) and c.get("comp_id"):
+                try:
+                    out[c["comp_id"]] = Comp.from_dict(c)
+                except Exception:          # an unreadable record is not offered
+                    continue
+        return out
+
+    def _ratings(self, deal: dict, store) -> dict:
+        """Per candidate: the stored photo / human rating, and the no-photo
+        evidence (listing text, assessor card) the owner can judge by."""
+        from comping.pipeline.review import describe_rating
+        from comping.pipeline.run import listing_key
+        fb = deal.get("condition_fallbacks") or {}
+        out = {}
+        for cid, comp in self._comps(deal).items():
+            f = fb.get(cid) if isinstance(fb.get(cid), dict) else {}
+            out[cid] = {
+                "rating": describe_rating(store.get_rating(cid, listing_key(comp))),
+                "guess": f.get("condition"),
+                "guess_source": {"listing_text": "listing text",
+                                 "assessor_prior": "assessor card"}.get(f.get("source")),
+                "evidence": [str(x) for x in (f.get("evidence") or [])][:6],
+                "remarks": (comp.remarks or "")[:600] or None}
+        return out
+
+    def rate(self, slug: str, body: dict) -> dict:
+        """Store the owner's condition rating for one sale, then value the house
+        again from saved data (no PropStream, no assessor lookups)."""
+        from comping.models import CONDITIONS
+        from comping.pipeline.review import (RatingConflict, clear_owner_rating,
+                                             set_owner_rating)
+        d = self.deal_dir(slug)
+        deal = self._read_json(d / "deal.json") if d.is_dir() else None
+        if not deal:
+            raise BadRequest("unknown deal")
+        comp = self._comps(deal).get(str(body.get("comp_id") or ""))
+        if comp is None:
+            raise BadRequest("That sale is not one of this house's comps.")
+        cond = body.get("condition")
+        if cond not in (None, "") and cond not in CONDITIONS:
+            raise BadRequest("Pick one of the six conditions.")
+        job = self.jobs.get(slug)
+        if job and job.state == "running":
+            raise BadRequest("This house is already running. Wait for it to finish.")
+        store = self._store()
+        try:
+            if cond in (None, ""):
+                if not clear_owner_rating(store, comp):
+                    raise BadRequest("There is no rating of yours on that sale to remove.")
+                rating = None
+            else:
+                try:
+                    rating = set_owner_rating(store, comp, cond, body.get("note"),
+                                              replace=bool(body.get("replace")))
+                except RatingConflict as e:
+                    raise Conflict(e.existing)
+        finally:
+            store.close()
+        self.start(slug, capture=False, run_only=True)
+        return {"slug": slug, "comp_id": comp.comp_id, "rating": rating}
 
     # ---- writing
 
@@ -370,7 +446,7 @@ class App:
         self._save_meta(d, meta)
         return d
 
-    def start(self, slug: str, *, capture: bool) -> Job:
+    def start(self, slug: str, *, capture: bool, run_only: bool = False) -> Job:
         d = self.deal_dir(slug)
         meta = self._meta(d)
         with self._lock:
@@ -385,12 +461,15 @@ class App:
                       "--purpose", meta.get("purpose") or "offer",
                       "--extra", str(d / "extra.yaml")]
             steps = []
-            if capture:
+            if run_only:
+                pass
+            elif capture:
                 steps.append({"key": "capture", "label": "Pull sales from PropStream",
                               "argv": self._argv("capture", "deal", "--address",
                                                  meta["address"], *common)})
-            steps.append({"key": "rebuild", "label": "Look up public assessor records",
-                          "argv": self._argv("capture", "rebuild", *common)})
+            if not run_only:
+                steps.append({"key": "rebuild", "label": "Look up public assessor records",
+                              "argv": self._argv("capture", "rebuild", *common)})
             steps.append({"key": "run", "label": "Value the house",
                           "argv": self._argv("run", str(d / "deal.json"), "--json")})
             job = Job(slug, steps)
@@ -548,13 +627,17 @@ def make_handler(app: App, port_ref: list):
                 path = self.path.split("?", 1)[0]
                 if path == "/api/deals":
                     return self._json(app.create(body))
-                m = re.match(r"^/api/deals/([^/]+)/(run|cancel)$", path)
+                m = re.match(r"^/api/deals/([^/]+)/(run|cancel|rate)$", path)
+                if m and m.group(2) == "rate":
+                    return self._json(app.rate(m.group(1), body))
                 if m and m.group(2) == "run":
                     return self._json(app.rerun(m.group(1), body))
                 if m:
                     app.cancel(m.group(1))
                     return self._json({"ok": True})
                 return self._json({"error": "not found"}, 404)
+            except Conflict as e:
+                return self._json({"error": "conflict", "existing": e.existing}, 409)
             except BadRequest as e:
                 return self._json({"error": str(e)}, 400)
             except ValueError:

@@ -204,3 +204,23 @@ details.orig summary { display: inline; cursor: pointer; font-size: var(--step--
 details.orig summary::-webkit-details-marker { display: none; }
 details.orig[open] { display: block; margin: .3rem 0 0; }
 details.orig > span { display: block; margin-top: .25rem; font: 400 var(--step--1)/1.5 ui-monospace, Menlo, monospace; color: var(--muted); }
+
+.ratebox { margin-top: .4rem; display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; font-size: var(--step--1); }
+.ratebox .rated { color: var(--ink, inherit); }
+.ratebox .rated.owner { color: var(--brass); }
+.ratebox .rated q { margin-left: .4rem; color: var(--muted); }
+.ratebox.open { display: block; margin: .6rem 0 .2rem; padding: .8rem .9rem; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+.ratebox .ask { margin: 0 0 .4rem; font-weight: 600; }
+.ratebox .evidence p { margin: .2rem 0; color: var(--muted); }
+.ratebox .evidence .quotes { font-style: italic; }
+.ratebox .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .55rem; }
+.ratebox select, .ratebox input[type=text] { font: inherit; padding: .4rem .5rem; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; }
+.ratebox select option { color: #111; }
+.ratebox input[type=text] { flex: 1 1 16rem; min-width: 12rem; }
+.ratebox .warn { display: block; margin-top: .5rem; color: var(--brass); }
+.ratebox .error { margin: .4rem 0 0; }
+button.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--brass); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+button.linkish:disabled { opacity: .5; cursor: default; }
+button.primary.small { padding: .4rem .8rem; font-size: var(--step--1); }
+details.fold.small { padding: .3rem 0; border-top: 0; }
+details.fold.small summary { font-weight: 500; color: var(--muted); }

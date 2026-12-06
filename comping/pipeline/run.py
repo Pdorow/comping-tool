@@ -150,6 +150,19 @@ def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
     return notes
 
 
+def uses_fallback_ratings(comps: list[Comp], subject, eff, premises) -> bool:
+    """True when a comp rated only from listing text or the assessor record
+    (no photo or human rating) passes screening for a premise this run values,
+    so it can enter the value: the run is then PROVISIONAL. A comp held back
+    anyway (too old, wrong size, other screening) does not make it provisional,
+    and neither do human ratings (owner knowledge or review)."""
+    for p in premises:
+        for c, st, _ in screen(comps, subject, p, eff):
+            if st == "used" and c.rating_status in FALLBACK_STATUSES:
+                return True
+    return False
+
+
 def apply_condition_fallbacks(comps: list[Comp], fallbacks: dict) -> dict:
     """Give comps with no condition (no photo rating, none stored) the deal's
     low-confidence fallback rating (comping.condition_fallback). Returns
@@ -759,7 +772,8 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         comps.append(c)
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
     fallbacks = apply_condition_fallbacks(comps, deal.get("condition_fallbacks") or {})
-    provisional = any(c.rating_status in FALLBACK_STATUSES for c in comps)
+    provisional = uses_fallback_ratings(comps, subject, eff,
+                                        ("arv", "as_is") if premise == "arv" else ("as_is",))
     for c in comps:
         if has_source_id(c):
             store.save_comp(c)

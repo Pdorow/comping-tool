@@ -176,6 +176,11 @@ class Store:
         d["rating"] = json.loads(d["rating"])
         return d
 
+    def delete_rating(self, comp_id: str, listing_key: str) -> None:
+        self._conn.execute("DELETE FROM ratings WHERE comp_id=? AND listing_key=?",
+                           (comp_id, listing_key))
+        self._conn.commit()
+
     # backtests -----------------------------------------------------------
     def save_backtest(self, run_id: str, comp_id: Optional[str],
                       actual_price: float, predicted_point: Optional[float],

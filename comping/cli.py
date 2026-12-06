@@ -43,6 +43,8 @@ def _fmt_value(b: Optional[dict]) -> str:
 def cmd_run(args) -> int:
     from comping.pipeline.run import run_deal
     deal = _load_json(args.deal)
+    if getattr(args, "best_effort", False):
+        deal["best_effort"] = True
     store = _store()
     out = run_deal(deal, store, rate=not args.no_rate)
     if args.json:
@@ -194,6 +196,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("deal")
     r.add_argument("--no-rate", action="store_true", help="do not call the photo rater")
     r.add_argument("--json", action="store_true")
+    r.add_argument("--best-effort", action="store_true",
+                   help="always give a value when any comp qualifies: assume, flag and lower "
+                        "the confidence instead of stopping to ask")
     r.set_defaults(fn=cmd_run)
     s = sub.add_parser("show", help="show a run's memo")
     s.add_argument("run_id")

@@ -55,6 +55,12 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
         if (r.months or 0) > 12 and not any(gl.line == "time" for gl in r.lines):
             w *= 0.75
             why.append(f"x0.75 contract {r.months:.1f} months old, not time-adjusted")
+        if c.rating_status == "assumed_typical":
+            w *= 0.5
+            why.append("x0.5 condition assumed typical (no evidence)")
+        elif c.rating_status == "assessor_prior":
+            w *= 0.75
+            why.append("x0.75 condition from the assessor record alone")
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")

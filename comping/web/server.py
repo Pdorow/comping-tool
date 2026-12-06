@@ -570,7 +570,7 @@ class App:
                 steps.append({"key": "rebuild", "label": "Look up public assessor records",
                               "argv": self._argv("capture", "rebuild", *common)})
             steps.append({"key": "run", "label": "Value the house",
-                          "argv": self._argv("run", str(d / "deal.json"), "--json")})
+                          "argv": self._argv("run", str(d / "deal.json"), "--json", "--best-effort")})
             job = Job(slug, steps)
             self.jobs[slug] = job
         threading.Thread(target=self._work, args=(job, d), daemon=True).start()

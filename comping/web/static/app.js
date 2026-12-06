@@ -109,7 +109,7 @@
   function answerCard(d, mb) {
     const out = d.run, b = mb.b, conf = CONFIDENCE[b.grade] || ["Confidence not graded", ""];
     const tc = (d.facts || {}).target_condition || d.subject.target_condition;
-    const guessed = b.comps.filter((c) => /listing_text|assessor_prior/.test(c.rating_status || "")).map((c) => street(c.address));
+    const guessed = b.comps.filter((c) => /listing_text|assessor_prior|assumed_typical/.test(c.rating_status || "")).map((c) => street(c.address));
     const list = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
     const why = ((d.plain || {})[out.premise === "arv" ? "arv" : "market_as_is"] || {}).grade_reasons || [];
     return h("section", { class: "card answer" },
@@ -123,7 +123,7 @@
       (d.plain || {}).confidence ? h("p", { class: "conf-why" }, d.plain.confidence.text) : null,
       rangePlot(b),
       out.provisional ? h("p", { class: "note" }, h("strong", {}, "Provisional. "),
-        guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated from the listing description, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
+        guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated from records, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
           : "Some sales were rated from their listing description, not photos.") : null,
       (mb.other || out.investor_mao) ? h("div", { class: "also" },
         mb.other ? h("div", {}, h("span", {}, mb.other[0]), h("strong", {}, usd(mb.other[1].point))) : null,

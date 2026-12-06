@@ -15,7 +15,7 @@ from comping.compute import effective_contract_date, months_between
 from comping.models import CONDITIONS, Comp, Subject
 
 DISTRESSED = {"reo", "short_sale", "estate"}
-FALLBACK_STATUSES = {"listing_text", "assessor_prior"}   # no-photo condition ratings
+FALLBACK_STATUSES = {"listing_text", "assessor_prior", "assumed_typical"}   # no-photo condition ratings
 GLA_BAND = 0.25          # R5
 SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
 REJECT_AGE_MONTHS = 24   # older -> rejected
@@ -51,7 +51,11 @@ def _r2(comp: Comp) -> Optional[str]:
 
 def screen_one(comp: Comp, subject: Subject, premise: str,
                effective_date: date, *,
-               support_age_months: float = SUPPORT_AGE_MONTHS) -> tuple[str, Optional[str]]:
+               support_age_months: float = SUPPORT_AGE_MONTHS,
+               lenient: bool = False) -> tuple[str, Optional[str]]:
+    """lenient (best-effort runs): weak or assumed condition evidence, a
+    condition more than one step away and unknown non-size facts no longer
+    keep a comp out; the run adjusts, flags and down-weights instead."""
     support: list[str] = []
 
     # R18
@@ -102,7 +106,7 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
             return "rejected", "no condition rating at sale: cannot be an ARV comp (KB 14.9)"
         support.append("no condition rating at sale: support only for as-is (KB 14.9)")
     # condition from the no-photo fallback (comping.condition_fallback)
-    if comp.rating_status == "assessor_prior" and premise == "arv":
+    if comp.rating_status == "assessor_prior" and premise == "arv" and not lenient:
         support.append("condition from the assessor prior only (no listing evidence): "
                        "support only for ARV")
     # R23 (a listing-text fallback rating is allowed through; the run is then
@@ -128,7 +132,7 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
         steps = abs(CONDITIONS.index(comp.condition) - CONDITIONS.index(sc))
         # KB 6.2 allows one condition step with an adjustment (KB 13 uses a C4
         # comp in a C3 ARV grid). Ranking prefers an exact match (KB 11.1).
-        if steps > 1:
+        if steps > (3 if lenient else 1):
             support.append(f"KB 6.2 condition {comp.condition} is more than one step from the "
                            f"subject's {sc}")
     # R10 finish tier
@@ -139,6 +143,8 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     # data gaps: a used comp must be computable on every line the subject has
     sch = subject.valued_characteristics(premise)
     for attr, line in DATA_LINES:
+        if lenient and line != "gla":
+            continue
         if getattr(sch, attr) is not None and getattr(comp.characteristics, attr) is None:
             support.append(f"data gap: comp {line} unknown")
 
@@ -148,7 +154,7 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
 
 
 def screen(candidates: list[Comp], subject: Subject, premise: str,
-           effective_date: date) -> list[tuple[Comp, str, Optional[str]]]:
+           effective_date: date, *, lenient: bool = False) -> list[tuple[Comp, str, Optional[str]]]:
     """Apply the screening rules in order (SPEC 4). See module docstring.
 
     Attachment (after the per-comp rules), when the subject is zero lot line or
@@ -163,14 +169,14 @@ def screen(candidates: list[Comp], subject: Subject, premise: str,
       keeps them only if a measured attached rate exists (else support only,
       shown as context)."""
     from comping.pipeline.rank import attachment_mismatch
-    out = [(c, *screen_one(c, subject, premise, effective_date)) for c in candidates]
+    out = [(c, *screen_one(c, subject, premise, effective_date, lenient=lenient)) for c in candidates]
     sa = subject.valued_characteristics(premise).attachment
     if sa not in ("detached", "zero_lot_line"):
         return out
     same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
     if same < MIN_SAME_ATTACHMENT:
         out = [(c, *screen_one(c, subject, premise, effective_date,
-                               support_age_months=RARE_TYPE_AGE_MONTHS))
+                               support_age_months=RARE_TYPE_AGE_MONTHS, lenient=lenient))
                if c.characteristics.attachment == sa and s != "used" else (c, s, r)
                for c, s, r in out]
         same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)

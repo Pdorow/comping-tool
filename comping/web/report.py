@@ -204,11 +204,11 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
         conf = CONFIDENCE.get(b.get("grade") or "", "Not graded")
         why = for_paper((P.get("confidence") or {}).get("text") or "")
         guessed = [_street(c.get("address")) for c in b.get("comps") or []
-                   if c.get("rating_status") in ("listing_text", "assessor_prior")]
+                   if c.get("rating_status") in ("listing_text", "assessor_prior", "assumed_typical")]
         who = (_join(guessed) + (" was" if len(guessed) == 1 else " were")) if guessed \
             else "Some sales were"
         prov = ('<p class="flag"><strong>Provisional.</strong> '
-                f"{_e(who)} rated from the listing description because photos were not "
+                f"{_e(who)} rated from records because photos were not "
                 "available, so the range is wider.</p>" if out.get("provisional") else "")
         mao = out.get("investor_mao") or {}
         side = "".join(f"<div><span>{_e(k)}</span><strong>{_usd(v)}</strong></div>" for k, v in [

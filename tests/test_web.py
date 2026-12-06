@@ -431,7 +431,7 @@ def test_report_reads_as_a_paper_document():
                            "come from public records."}]})
     page = render_report(payload, deal)
     assert "Confirming the condition of 101 Test St would raise it." in page
-    assert "101 Test St was rated from the listing description" in page
+    assert "101 Test St was rated from records" in page
     assert "Provisional: check" not in page
     assert "Using the owner&#x27;s size of 1,344" in page
     assert "The owner supplied: size and year built." in page

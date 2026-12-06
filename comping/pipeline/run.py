@@ -150,14 +150,15 @@ def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
     return notes
 
 
-def uses_fallback_ratings(comps: list[Comp], subject, eff, premises) -> bool:
+def uses_fallback_ratings(comps: list[Comp], subject, eff, premises, *,
+                          lenient: bool = False) -> bool:
     """True when a comp rated only from listing text or the assessor record
     (no photo or human rating) passes screening for a premise this run values,
     so it can enter the value: the run is then PROVISIONAL. A comp held back
     anyway (too old, wrong size, other screening) does not make it provisional,
     and neither do human ratings (owner knowledge or review)."""
     for p in premises:
-        for c, st, _ in screen(comps, subject, p, eff):
+        for c, st, _ in screen(comps, subject, p, eff, lenient=lenient):
             if st == "used" and c.rating_status in FALLBACK_STATUSES:
                 return True
     return False
@@ -179,6 +180,49 @@ def apply_condition_fallbacks(comps: list[Comp], fallbacks: dict) -> dict:
         c.rating_status = f.get("source") if f.get("source") in FALLBACK_STATUSES else "assessor_prior"
         used[c.comp_id] = f
     return used
+
+
+# ------------------------------------------------------------------ best effort
+
+# Built-in condition steps, percent of the comp's time-adjusted price, used
+# only in best-effort mode when this market's own sales cannot measure the step
+# (KB 9.8: C4->C3 is smaller than C5->C4; a C5 to C2/C3 flip spread of about
+# 30% in total). Judgment values, not measured: every use is flagged, caps the
+# grade and widens the range by half the amount applied.
+DEFAULT_CONDITION_STEP_PCT = {"cond:C6->C5": 20.0, "cond:C5->C4": 15.0, "cond:C4->C3": 8.0,
+                              "cond:C3->C2": 7.0, "cond:C2->C1": 4.0}
+ASSUMED_CONDITION = "C4"       # KB 9.8: most "original but clean" homes
+BEST_EFFORT_MIN_COMPS = 1
+PROPERTY_LINES = ("gla", "bath_full", "bath_half", "bsmt_finish", "garage_stall")
+
+
+def _rates(deal: dict, eff: date, **kw):
+    """build_rate_table, plus the built-in condition steps for any step with
+    no measured or sheet rate when the deal runs in best-effort mode."""
+    rt, info = build_rate_table(deal, eff, **kw)
+    if deal.get("best_effort"):
+        have = {r.line for r in rt.rates}
+        steps = ((info.get("lines") or {}).setdefault("condition", {})).setdefault("steps", {})
+        for line, pct in DEFAULT_CONDITION_STEP_PCT.items():
+            if line not in have:
+                rt.rates.append(Rate(line=line, value=pct, unit="pct", source="default",
+                                     level="none", is_fallback=True,
+                                     basis="built-in typical step (not measured in this market)"))
+                steps[line] = "default"
+    return rt, info
+
+
+def assume_conditions(comps: list[Comp]) -> list[str]:
+    """Best effort: a comp with no condition evidence at all is taken as
+    typical (C4) so it can still be compared; it gets half weight."""
+    out = []
+    for c in comps:
+        if c.condition is None:
+            c.condition = ASSUMED_CONDITION
+            c.condition_confidence = "none"
+            c.rating_status = "assumed_typical"
+            out.append(c.comp_id)
+    return out
 
 
 # ------------------------------------------------------------------ one premise
@@ -206,12 +250,20 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     the grade is capped at C, the range widened to at least +/-8%, and each
     unadjusted line with a market estimate gets a with/without sensitivity."""
     res = _fail(premise, [])
-    screened = screen(comps, subject, premise, eff)
+    be = bool(deal.get("best_effort"))
+    min_comps = BEST_EFFORT_MIN_COMPS if be else MIN_COMPS
+    screened = screen(comps, subject, premise, eff, lenient=be)
     status = {c.comp_id: {"status": s, "reason": r} for c, s, r in screened}
     eligible = [c for c, s, _ in screened if s == "used"]
     unadj: frozenset = frozenset()
-    if provisional:
-        rt0, info0 = build_rate_table(deal, eff, max_months=12, area_sales=area_sales,
+    if be:
+        rt0, info0 = _rates(deal, eff, max_months=12, area_sales=area_sales, trend=trend,
+                            subject_gla=subject.valued_characteristics(premise).gla_sf)
+        unadj = frozenset(l for l in PROPERTY_LINES if rt0.get(l) is None)
+        res["unadjusted_lines"] = sorted(unadj)
+        res["unadjusted_estimates"] = {l: (info0.get("lines") or {}).get(l) or {} for l in unadj}
+    elif provisional:
+        rt0, info0 = _rates(deal, eff, max_months=12, area_sales=area_sales,
                                       trend=trend,
                                       subject_gla=subject.valued_characteristics(premise).gla_sf)
         unadj = frozenset(l for l in ("bath_full", "bath_half", "bsmt_finish", "garage_stall")
@@ -235,10 +287,15 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     sa = subject.valued_characteristics(premise).attachment
     others = [c for c in eligible if attachment_mismatch(c, subject, premise)]
     if sa in ("detached", "zero_lot_line") and others:
-        rt_a = rt0 if provisional else build_rate_table(
+        rt_a = rt0 if (provisional or be) else _rates(
             deal, eff, max_months=12, area_sales=area_sales, trend=trend,
             subject_gla=subject.valued_characteristics(premise).gla_sf)[0]
-        if rt_a.get("attached") is None:
+        same_n = len(eligible) - len(others)
+        if rt_a.get("attached") is None and be and same_n < min_comps:
+            res["flags"].append(
+                f"no sale of the same kind of home qualified, so {len(others)} sale(s) of the "
+                "other kind are used without an adjustment for that difference")
+        elif rt_a.get("attached") is None:
             for c in others:
                 status[c.comp_id] = {"status": "support_only", "reason":
                                      f"attachment {c.characteristics.attachment} differs from "
@@ -253,6 +310,8 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     res["score_parts"] = {c.comp_id: score_comp(c, subject, premise, eff, unadj)[1]
                           for c, _ in ranked}
     used, sel_notes = select_used(ranked, subject, premise, min_n=MIN_COMPS)
+    if be and len(used) < MIN_COMPS:
+        used = [c for c, _ in ranked]
     res["notes"].extend(sel_notes)
     used_ids = {c.comp_id for c in used}
     for c, s in ranked:
@@ -260,7 +319,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             status[c.comp_id] = {"status": "support_only",
                                  "reason": f"ranked below the selected comps (score {s:g})"}
     res["screen"] = status
-    if len(used) < MIN_COMPS:
+    if len(used) < min_comps:
         res["reasons"].append(
             f"R1 only {len(used)} comp(s) survive screening for the {premise} premise "
             f"(need {MIN_COMPS} verified closed comps <= 12 months); widen the search "
@@ -270,7 +329,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     # gates 6-7: rates and grid; drop comps with gross > 40% (KB 10.1) and redo
     while True:
         ages = [months_between(_contract(c), eff) for c in used]
-        rt, info = build_rate_table(deal, eff, max_months=max(ages), area_sales=area_sales,
+        rt, info = _rates(deal, eff, max_months=max(ages), area_sales=area_sales,
                                     trend=trend,
                                     subject_gla=subject.valued_characteristics(premise).gla_sf)
         rows, errors = [], []
@@ -285,13 +344,17 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             res["reasons"].extend(errors)
             return res
         over = [cid for cid, f in gross_flags(rows).items() if f and f.startswith(">40%")]
+        if be and over and len(used) - len(over) < min(MIN_COMPS, len(used)):
+            res["flags"].append(f"{len(over)} comp(s) needed adjustments over 40% of price and "
+                                "were kept because too few other sales qualified")
+            over = []
         if not over:
             break
         for cid in over:
             status[cid] = {"status": "support_only",
                            "reason": "R8 gross adjustment > 40%: support only (KB 10.1)"}
         used = [c for c in used if c.comp_id not in over]
-        if len(used) < MIN_COMPS:
+        if len(used) < min_comps:
             res["reasons"].append(
                 f"R1 only {len(used)} comp(s) left after removing comps with gross "
                 f"adjustments > 40% ({', '.join(over)})")
@@ -321,6 +384,14 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     for r in rows:
         for m in r.missing_rates:
             missing.setdefault(m, []).append(r.comp_id)
+    if be:
+        gaps = {m: v for m, v in missing.items()
+                if m.startswith("data:") and m[5:] in PROPERTY_LINES and m != "data:gla"}
+        if gaps:
+            res["data_unadjusted"] = {m[5:]: v for m, v in gaps.items()}
+            res["flags"].append("not adjusted because a record does not show it: " + "; ".join(
+                f"{m[5:]} ({len(v)} comp(s))" for m, v in sorted(gaps.items())))
+            missing = {m: v for m, v in missing.items() if m not in gaps}
     if missing:
         for line in sorted(missing):
             who = ", ".join(missing[line])
@@ -377,7 +448,13 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             f"gate 8: adjusted range {tight['adj_range']:,.0f} is slightly wider than the "
             f"unadjusted range {tight['unadj_range']:,.0f}, but both are within 3% of the median; "
             "no stop")
-    if tight["widened"] and _material:
+    if tight["widened"] and _material and be:
+        res["flags"].append(
+            f"the comps disagree more after adjusting (spread {tight['adj_range']:,.0f}) than "
+            f"before ({tight['unadj_range']:,.0f}), so the adjustments are doing little here; "
+            "confidence lowered")
+        res["widened"] = True
+    elif tight["widened"] and _material:
         res["reasons"].append(
             f"gate 8: adjusted range {tight['adj_range']:,.0f} is wider than the unadjusted "
             f"range {tight['unadj_range']:,.0f}; investigate rates and comps (KB 8.5, 10.5 #6)")
@@ -394,6 +471,9 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         g1 = "C" if change else g1
         why1 = why1 + ["attachment difference left unadjusted (no measured attached rate): "
                        "cap C" + ("" if change else " (no change)")]
+    if be:
+        g1, why_be = _best_effort_grade(g1, res, rows, used, rt, recon)
+        why1 = why1 + why_be
     if provisional:
         if GRADES.index(g1) < GRADES.index("C"):
             g1 = "C"
@@ -412,6 +492,56 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
 
 
 PROVISIONAL_BAND = 0.08
+
+
+def _best_effort_grade(g: str, res: dict, rows, used, rt, recon) -> tuple[str, list[str]]:
+    """Honest confidence for a best-effort value: cap the grade and widen the
+    range for each thing that was assumed rather than measured."""
+    why: list[str] = []
+
+    def cap(to: str, text: str) -> None:
+        nonlocal g
+        if GRADES.index(g) < GRADES.index(to):
+            g = to
+        why.append(f"{text}: cap {to}")
+
+    band = 0.0
+    w = recon.weights
+    # built-in condition steps: half of what was applied is uncertainty
+    default_steps = {r.line for r in rt.rates if r.source == "default"}
+    applied = 0.0
+    for r in rows:
+        for gl in r.lines:
+            if gl.line == "condition" and default_steps & set(str(gl.rate_line or "").split("+")):
+                applied += w.get(r.comp_id, 0) * abs(gl.amount)
+                res.setdefault("default_condition", []).append(r.comp_id)
+    if applied:
+        cap("C", "finish-level difference adjusted with a built-in typical step, not one "
+                 "measured from local sales")
+        band = max(band, 0.5 * applied / recon.point if recon.point else 0)
+    assumed = [c.comp_id for c in used if c.rating_status == "assumed_typical"]
+    weak = [c.comp_id for c in used if c.rating_status == "assessor_prior"]
+    if assumed:
+        res["assumed_condition"] = assumed
+        cap("D" if len(assumed) * 2 > len(used) else "C",
+            f"{len(assumed)} comp(s) have no condition evidence and were taken as typical")
+        band = max(band, 0.10)
+    if weak:
+        cap("C", f"{len(weak)} comp(s) rated from the assessor record alone")
+        band = max(band, PROVISIONAL_BAND)
+    if len(used) < MIN_COMPS:
+        cap("D", f"only {len(used)} comp(s) qualified (3 wanted)")
+        band = max(band, 0.12)
+    if res.get("widened"):
+        cap("C", "adjusting did not bring the comps closer together")
+        band = max(band, 0.10)
+    if res.get("data_unadjusted") or res.get("unadjusted_lines"):
+        cap("C", "some feature differences could not be adjusted")
+        band = max(band, PROVISIONAL_BAND)
+    if band:
+        recon.range_low = min(recon.range_low, round(recon.point * (1 - band), -3))
+        recon.range_high = max(recon.range_high, round(recon.point * (1 + band), -3))
+    return g, why
 
 
 def _unadjusted_sensitivity(used, subject, premise, eff, rt, info, recon, estimates) -> dict:
@@ -680,7 +810,12 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     if not subject.parcel_id:
         assumptions.append("subject parcel id not given (KB A.1)")
     has_scope = bool(subject.rehab_scope) and subject.target_condition is not None
-    if premise == "arv" and not has_scope:
+    be = bool(deal.get("best_effort"))
+    if premise == "arv" and not has_scope and be and subject.target_condition is not None:
+        assumptions.append("no written list of the planned work: the value assumes the house "
+                           "is finished to the chosen level; confidence is low until the plan "
+                           "is written down")
+    elif premise == "arv" and not has_scope:
         missing = []
         if not subject.rehab_scope:
             missing.append("written rehab scope")
@@ -705,7 +840,10 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     # ---- gate 2: subject
     sch = subject.valued_characteristics(premise)
     gaps = [label for attr, label in SUBJECT_FIELDS if getattr(sch, attr) is None]
-    if gaps:
+    if gaps and be and "GLA" not in gaps:
+        assumptions.append("not known for this house, so comps are not adjusted for it: "
+                           + ", ".join(gaps))
+    elif gaps:
         return stop(f"subject gate: subject {', '.join(gaps)} unknown for the {premise} "
                     "premise (every grid line needs the subject's value)")
     if premise == "as_is" and subject.condition is None and not (
@@ -772,8 +910,14 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         comps.append(c)
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
     fallbacks = apply_condition_fallbacks(comps, deal.get("condition_fallbacks") or {})
+    if be:
+        assumed = assume_conditions(comps)
+        if assumed:
+            notes.append(f"{len(assumed)} sale(s) have no condition evidence; taken as typical "
+                         f"({ASSUMED_CONDITION}) at half weight")
     provisional = uses_fallback_ratings(comps, subject, eff,
-                                        ("arv", "as_is") if premise == "arv" else ("as_is",))
+                                        ("arv", "as_is") if premise == "arv" else ("as_is",),
+                                        lenient=be)
     for c in comps:
         if has_source_id(c):
             store.save_comp(c)
@@ -923,6 +1067,9 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                                         flags, assumptions)
 
     # gate 12: status
+    if be and reasons:           # best effort: the value stands; concerns become flags
+        flags.extend(r for r in reasons if r not in flags)
+        reasons.clear()
     if reasons:
         return finish("needs_human")
     if provisional:

@@ -323,6 +323,31 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
     (re.compile(r"^only (\d+) comps \(< 3\)"), lambda m, c: f"Only {m.group(1)} comps"),
     (re.compile(r"^R23 ARV comp condition evidence weaker than inferred_strong"),
      lambda m, c: "Comp conditions are weak guesses (no photos), which caps confidence at C"),
+    (re.compile(r"^R19 ARV premise with no written scope: cap (\w)"),
+     lambda m, c: "There is no written list of the planned work, which caps confidence at "
+                  f"{m.group(1)}"),
+    (re.compile(r"^finish-level difference adjusted with a built-in typical step"),
+     lambda m, c: "The step between finish levels is a typical figure, not one measured from "
+                  "local sales, which caps confidence at C"),
+    (re.compile(r"^(\d+) comp\(s\) have no condition evidence and were taken as typical: cap (\w)"),
+     lambda m, c: f"{m.group(1)} comp{'s have' if m.group(1) != '1' else ' has'} nothing on record "
+                  f"about condition and {'were' if m.group(1) != '1' else 'was'} taken as "
+                  f"typical, which caps confidence at {m.group(2)}"),
+    (re.compile(r"^(\d+) comp\(s\) rated from the assessor record alone: cap (\w)"),
+     lambda m, c: f"{m.group(1)} comp{'s are' if m.group(1) != '1' else ' is'} rated from the "
+                  f"assessor record alone, which caps confidence at {m.group(2)}"),
+    (re.compile(r"^only (\d+) comp\(s\) qualified \(3 wanted\): cap (\w)"),
+     lambda m, c: f"Only {m.group(1)} comp{'s' if m.group(1) != '1' else ''} qualified, which "
+                  f"caps confidence at {m.group(2)}"),
+    (re.compile(r"^adjusting did not bring the comps closer together: cap (\w)"),
+     lambda m, c: f"Adjusting did not bring the comps closer together, which caps confidence at "
+                  f"{m.group(1)}"),
+    (re.compile(r"^some feature differences could not be adjusted: cap (\w)"),
+     lambda m, c: f"Some feature differences could not be adjusted, which caps confidence at "
+                  f"{m.group(1)}"),
+    (re.compile(r"^R20 (\d+ )?fallback rates? used \((cond:[^,)]*(?:, cond:[^,)]*)*)\): cap (\w)"),
+     lambda m, c: "The step between finish levels is not measured from this area's sales, "
+                  f"which caps confidence at {m.group(3)}"),
     (re.compile(r"^R20 (\d+ )?fallback rates? used \((.*)\): cap (\w)"),
      lambda m, c: f"Values for {_join([line(x) for x in m.group(2).split(', ')])} came from a "
                   f"fixed sheet, not this area's sales, which caps confidence at {m.group(3)}"),
@@ -407,7 +432,11 @@ def plain_weight(reason: Optional[str]) -> str:
     gross = re.search(r"gross ([\d.]+)%", reason)
     less, more = [], []
     for p in _split(reason):
-        if p.startswith("x0.5"):
+        if p.startswith("x0.5 condition assumed"):
+            less.append("nothing on record says what shape it was in")
+        elif p.startswith("x0.75 condition from the assessor"):
+            less.append("its condition comes from the assessor record alone")
+        elif p.startswith("x0.5"):
             for i in _split(re.sub(r"^x0\.5\s*\((.*)\)$", r"\1", p)):
                 less.append("seller concessions unknown" if "concessions unknown" in i else
                             "price not confirmed by a deed" if "summary field" in i else
@@ -516,16 +545,30 @@ def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
     names = ctx.get("names", {})
     nm = lambda c: names.get(c.get("comp_id")) or str(c.get("address") or "a comp").split(",")[0]  # noqa: E731
     why, fix = [], []
+    if any(r.startswith("finish-level difference adjusted with a built-in") for r in reasons):
+        why.append("no nearby sale was finished to this level, so the step up is a typical "
+                   "figure and not one measured here")
+        fix.append("a nearby sale finished to the same level")
+    assumed = [nm(c) for c in comps if c.get("rating_status") == "assumed_typical"]
+    if assumed:
+        why.append(f"nothing on record says what shape {_join(assumed) if len(assumed) <= 2 else str(len(assumed)) + ' comps'} "
+                   f"{'was' if len(assumed) == 1 else 'were'} in")
+        fix.append(f"setting the condition of {_join(assumed) if len(assumed) <= 2 else 'those comps'} under Comps used")
+    if any(r.startswith("R19") for r in reasons):
+        why.append("there is no written list of the planned work")
+        fix.append("writing down the planned work under Edit")
+    if any(r.startswith("some feature differences could not be adjusted") for r in reasons):
+        why.append("some differences could not be adjusted because records do not show them")
     guessed = [nm(c) for c in comps if c.get("rating_status") in ("listing_text", "assessor_prior")]
     weak = [nm(c) for c in comps if c.get("rating_status") not in ("listing_text", "assessor_prior")
             and c.get("condition_confidence") in ("inferred_weak", "none")]
     if guessed:
         if len(guessed) <= 2:
             why.append(f"{_join(guessed)} {'is' if len(guessed) == 1 else 'are'} rated only from "
-                       f"{'its listing' if len(guessed) == 1 else 'their listings'}")
+                       "records, not photos")
             fix.append(f"rating {_join(guessed)} yourself")
         else:
-            why.append(f"{len(guessed)} comps are rated only from their listings")
+            why.append(f"{len(guessed)} comps are rated only from records, not photos")
             fix.append("rating those comps yourself under Comps used")
     elif weak or any(r.startswith("R23") for r in reasons):
         why.append("some comp conditions are weak guesses")
@@ -542,7 +585,11 @@ def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
     if any(r.startswith("attachment difference left unadjusted") for r in reasons):
         why.append("the twin-home vs detached difference is not measured")
         fix.append("more twin-home sales")
-    if any(r.startswith("R20") for r in reasons):
+    def _r20_other(r: str) -> bool:
+        m = re.search(r"\((.*?)\)", r)
+        return r.startswith("R20") and any(not x.strip().startswith("cond:")
+                                           for x in (m.group(1) if m else "x").split(","))
+    if any(_r20_other(r) for r in reasons):
         why.append("some feature values come from a fixed sheet, not this area's sales")
     if any(r.startswith("R22") for r in reasons):
         why.append("some feature values were measured over a wide region")

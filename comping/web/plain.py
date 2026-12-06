@@ -576,9 +576,16 @@ def confidence_line(out: dict, ctx: Optional[dict] = None) -> Optional[str]:
     nm = lambda c: names.get(c.get("comp_id")) or str(c.get("address") or "a comp").split(",")[0]  # noqa: E731
     why, fix = [], []
     if any(r.startswith("finish-level difference adjusted with a built-in") for r in reasons):
-        why.append("no nearby sale was finished to this level, so the step up is a typical "
-                   "figure and not one measured here")
-        fix.append("a nearby sale finished to the same level")
+        stepped = [c for c in comps
+                   if any(str(l.get("line") or "").startswith("cond") for l in c.get("lines") or [])]
+        if stepped and len(stepped) < len(comps):
+            k = len(stepped)
+            why.append(f"{_NUM.get(k, k)} comp{'s were' if k != 1 else ' was'} at a different "
+                       "finish level and adjusted with a typical step, not one measured here")
+        else:
+            why.append("no nearby sale was finished to this level, so the step up is a typical "
+                       "figure and not one measured here")
+            fix.append("a nearby sale finished to the same level")
     mt = next((re.match(r"typical figures, not measured here, used for (.*): cap", r)
                for r in reasons if r.startswith("typical figures")), None)
     if mt:

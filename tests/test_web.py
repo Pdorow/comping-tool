@@ -140,3 +140,32 @@ def test_server_is_local_only_and_needs_the_token(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+PAUL_STYLE = {   # the shape of a real extra.yaml: subject-level condition keys, post_rehab copy
+    "interior_seen": True,
+    "subject": {"characteristics": {"gla_sf": 1344, "beds": 2, "attachment": "zero_lot_line"},
+                "fact_notes": {"gla_sf": "owner"},
+                "post_rehab": {"gla_sf": 1344, "beds": 2, "attachment": "zero_lot_line"},
+                "target_condition": "C2",
+                "rehab_scope": {"items": ["remodel"], "budget_usd": None}},
+}
+
+
+def test_form_reads_subject_level_target_condition():
+    f = web.extra_to_facts(PAUL_STYLE)
+    assert f["target_condition"] == "C2" and f["gla_sf"] == 1344
+
+
+def test_save_moves_condition_up_and_keeps_post_rehab_in_step():
+    f = web.extra_to_facts(PAUL_STYLE)
+    f["gla_sf"] = 1400
+    out = web.facts_to_extra(f, PAUL_STYLE)
+    s = out["subject"]
+    assert out["target_condition"] == "C2" and "target_condition" not in s
+    assert s["characteristics"]["gla_sf"] == 1400 and s["post_rehab"]["gla_sf"] == 1400
+    assert s["post_rehab"]["beds"] == 2 and s["fact_notes"] == {"gla_sf": "owner"}
+    assert s["rehab_scope"]["items"] == ["remodel"]
+    # a post_rehab value that differs on purpose is left alone
+    x = dict(PAUL_STYLE, subject=dict(PAUL_STYLE["subject"], post_rehab={"gla_sf": 1600}))
+    assert web.facts_to_extra(f, x)["subject"]["post_rehab"]["gla_sf"] == 1600

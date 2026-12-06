@@ -646,3 +646,12 @@ def test_rare_type_subject_other_type_comps_are_context_only(store):
     assert out["arv"] is None and "R1" in (out["arv_reason"] or "")
     ctx = [c for c in out["candidates"] if "no measured attachment rate" in (c.get("reason") or "")]
     assert len(ctx) >= 3
+
+
+def test_intake_rejects_keep_their_address(store):
+    deal = arv_deal()
+    deal["candidates_rejected"] = [{"comp_id": "ps9-2026-01-01", "address": "9 Elm St, X, WI",
+                                    "reason": "not single-family (Condominium)"}]
+    out = run_deal(deal, store, rater=FakeRater())
+    r = next(c for c in out["candidates"] if c["comp_id"] == "ps9-2026-01-01")
+    assert r["address"] == "9 Elm St, X, WI" and r["reason"].startswith("intake:")

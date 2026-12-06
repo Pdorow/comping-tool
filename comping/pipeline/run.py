@@ -735,6 +735,7 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     for r in deal.get("candidates_rejected") or []:      # dropped at intake, with reason
         if isinstance(r, dict):
             pre_rejects.append({"comp_id": str(r.get("comp_id") or "?"), "status": "rejected",
+                                "address": r.get("address"),
                                 "reason": f"intake: {r.get('reason') or 'no reason given'}"})
     seen: set[str] = set()
     for i, raw in enumerate(deal.get("candidates") or []):
@@ -795,9 +796,10 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                           "reject_reason": p["reason"], "distance_mi": None,
                           "rank_score": None, "weight": None, "weight_reason": None})
     store.set_candidates(run_id, cand_rows)
+    pre_addr = {p["comp_id"]: p.get("address") for p in pre_rejects}
     out["candidates"] = [{"comp_id": r["comp_id"],
                           "address": comp_by_id[r["comp_id"]].address
-                          if r["comp_id"] in comp_by_id else None,
+                          if r["comp_id"] in comp_by_id else pre_addr.get(r["comp_id"]),
                           "status": r["status"], "reason": r["reject_reason"],
                           "rank_score": r["rank_score"]} for r in cand_rows]
 

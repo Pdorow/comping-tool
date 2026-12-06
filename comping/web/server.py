@@ -102,6 +102,24 @@ def facts_to_extra(facts: dict, existing: Optional[dict] = None) -> dict:
     else:
         extra.pop("subject", None)
 
+    # The deal accepts these keys at the top level or under subject (older files);
+    # keep one copy, at the top level, so the form and the run agree.
+    for k in ("condition", "target_condition", "condition_confidence"):
+        if k in subj:
+            extra.setdefault(k, subj.pop(k))
+    # post_rehab (after-repair facts) copies the characteristics in many files:
+    # a value the form changes moves with it where the two were the same.
+    pr = subj.get("post_rehab")
+    if isinstance(pr, dict):
+        old = (((existing or {}).get("subject") or {}).get("characteristics") or {})
+        for k in CHAR_FIELDS:
+            if k in pr and pr.get(k) == old.get(k) and ch.get(k) != old.get(k):
+                if ch.get(k) is None:
+                    pr.pop(k, None)
+                else:
+                    pr[k] = ch[k]
+    if subj:
+        extra["subject"] = subj
     seen = bool(facts.get("interior_seen"))
     extra["interior_seen"] = seen
     for k in ("condition", "target_condition"):
@@ -138,8 +156,9 @@ def extra_to_facts(extra: dict) -> dict:
     ch = ((extra.get("subject") or {}).get("characteristics") or {})
     facts: dict = {k: ch.get(k) for k in CHAR_FIELDS}
     facts["interior_seen"] = bool(extra.get("interior_seen"))
-    facts["condition"] = extra.get("condition")
-    facts["target_condition"] = extra.get("target_condition")
+    subj = extra.get("subject") or {}
+    facts["condition"] = extra.get("condition") or subj.get("condition")
+    facts["target_condition"] = extra.get("target_condition") or subj.get("target_condition")
     mao = extra.get("mao") or {}
     facts["mao"] = {k: (round(mao[k] * 100, 4) if k in MAO_PCT else mao[k])
                     for k in MAO_FIELDS if mao.get(k) is not None}

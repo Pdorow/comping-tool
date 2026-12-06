@@ -744,24 +744,25 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
         c = comp_from(row, det, subject, assessor=(assessor or {}).get(pid))
         if c is None:
             if rejected is not None:
-                rejected.append({"comp_id": f"ps{pid}", "reason": "no honest price or sale date"})
+                rejected.append({"comp_id": f"ps{pid}", "address": _address(det) or None,
+                                 "reason": "no honest price or sale date"})
             continue
         if is_single_family(row, det) is False and not c.characteristics.condo_twin:
             if rejected is not None:
-                rejected.append({"comp_id": c.comp_id, "reason":
+                rejected.append({"comp_id": c.comp_id, "address": c.address or None, "reason":
                                  f"not single-family ({_first(det.get('landUse'), (row or {}).get('landUse'))})"})
             continue
         arec = (assessor or {}).get(pid) or {}
         if arec.get("found") and (arec.get("units") or 0) > 1:
             if rejected is not None:
-                rejected.append({"comp_id": c.comp_id, "reason":
+                rejected.append({"comp_id": c.comp_id, "address": c.address or None, "reason":
                                  f"assessor record: {arec['units']} dwelling units "
                                  f"({arec.get('land_use') or '?'})"})
             continue
         mu = _listing_multi_unit(det, c.closing_date)
         if mu:
             if rejected is not None:
-                rejected.append({"comp_id": c.comp_id,
+                rejected.append({"comp_id": c.comp_id, "address": c.address or None,
                                  "reason": f"listing text says multi-unit (\"{mu}\")"})
             continue
         comps.append(c)

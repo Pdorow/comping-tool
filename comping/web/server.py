@@ -29,6 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from comping.web.plain import plain_run
+
 STATIC = Path(__file__).parent / "static"
 LOOPBACK = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -340,6 +342,7 @@ class App:
                        "area_sales": len(deal.get("area_sales") or []),
                        "area_sales_rejected": len(deal.get("area_sales_rejected") or [])},
             "run": (run or {}).get("output") if run else None,
+            "plain": plain_run((run or {}).get("output") or {}) if run else None,
             "run_meta": self._run_summary(run),
             "job": job.to_dict() if job else None,
         }

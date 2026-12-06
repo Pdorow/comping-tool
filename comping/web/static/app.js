@@ -16,7 +16,7 @@
     time: "Market trend", gla: "Size", gla_sf: "Size", bath_full: "Full bath", bath_half: "Half bath",
     garage_stall: "Garage stall", bsmt_finish: "Finished basement", condition: "Condition",
     concessions: "Seller concessions", conditions_of_sale: "Conditions of sale",
-    expenditures: "Repairs after sale", attachment: "Attached home", lot: "Lot", age: "Age",
+    expenditures: "Repairs after sale", attachment: "Attached home", bsmt_finished_sf: "Finished basement", garage_stalls: "Garage stalls", baths_full: "Full baths", baths_half: "Half baths", beds: "Bedrooms", year_built: "Year built", lot: "Lot", age: "Age",
   };
   const STATUS = { complete: "Valued", needs_human: "Needs you", needs_review: "Review", running: "Running", failed: "Stopped" };
 
@@ -34,6 +34,16 @@
     for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid.nodeType ? kid : String(kid));
     return e;
   }
+  // a pipeline message in plain words, the original wording one click away
+  function say(p, raw) {
+    if (!p) return raw || "";
+    return [p.text, p.detail && p.detail !== p.text
+      ? h("details", { class: "orig" }, h("summary", {}, "details"), h("span", {}, p.detail)) : null];
+  }
+  const plainList = (deal, key) => {
+    const out = deal.run || {}, P = (deal.plain || {})[key];
+    return (out[key] || []).map((t, i) => (P && P[i] && P[i].detail === t ? P[i] : { text: t, detail: null }));
+  };
   const NS = "http://www.w3.org/2000/svg";
   function s(tag, attrs, ...kids) {
     const e = document.createElementNS(NS, tag);
@@ -125,12 +135,12 @@
   function verdict(deal) {
     const out = deal.run, mb = mainBlock(out);
     if (!mb) {
-      const why = out ? (out.escalation_reasons || []) : [];
+      const why = out ? plainList(deal, "escalation_reasons") : [];
       return h("section", { class: "verdict" }, h("div", {},
         h("p", { class: "kind" }, deal.premise === "arv" ? "After-repair value" : "As-is value"),
         h("p", { class: "figure none" }, out ? "No value yet" : "Not run yet"),
         h("p", { class: "span" }, out ? "The tool stopped instead of guessing." : "Check the facts on the right, then run it.")),
-        why.length ? h("div", { class: "notice stop" }, h("h3", {}, "What it needs"), h("ul", {}, why.map((w) => h("li", {}, w)))) : null);
+        why.length ? h("div", { class: "notice stop" }, h("h3", {}, "What it needs"), h("ul", {}, why.map((w) => h("li", {}, say(w))))) : null);
     }
     const [kind, b, other] = mb;
     return h("section", { class: "verdict" },
@@ -147,7 +157,8 @@
   }
 
   // ---------- comps ledger
-  function compsTable(block) {
+  function compsTable(block, plain) {
+    const W = (plain && plain.weights) || {};
     const wmax = Math.max(...block.comps.map((c) => c.weight || 0), 0.01);
     const rows = [];
     block.comps.forEach((c) => {
@@ -169,7 +180,7 @@
             h("span", {}, lineName(l.line)), h("span", { class: "amt " + (l.amount >= 0 ? "up" : "down") }, signed(l.amount)),
             h("span", { class: "why" }, l.note || "")])),
           (c.lines || []).length ? null : h("span", { class: "minor" }, "No adjustments."),
-          h("p", { class: "minor" }, "Weight: " + (c.weight_reason || "")))));
+          h("p", { class: "minor" }, "Weight: ", say(W[c.comp_id], c.weight_reason)))));
       }
     });
     return h("table", {}, h("thead", {}, h("tr", {},
@@ -197,13 +208,14 @@
         h("table", {}, h("tbody", {}, rest.map(row)))) : null);
   }
 
-  function leftOut(out) {
+  function leftOut(out, plain) {
+    const C = (plain && plain.candidates) || {};
     const rows = (out.candidates || []).filter((c) => c.status !== "used");
     if (!rows.length) return null;
     return h("section", { class: "block" }, h("h2", {}, "Sales it looked at and left out"),
       h("table", {}, h("tbody", {}, rows.map((c) => h("tr", {},
         h("td", { class: "who" }, street(c.address) || c.comp_id, h("span", { class: "minor" }, c.status === "support_only" ? "Shown as context only" : "Rejected")),
-        h("td", {}, h("span", { class: "minor" }, c.reason || "")))))));
+        h("td", {}, h("span", { class: "minor" }, say(C[c.comp_id], c.reason))))))));
   }
 
   // ---------- facts form
@@ -221,9 +233,11 @@
     const isNew = !deal, f = (deal && deal.facts) || { mao: {} }, rec = (deal && deal.subject.characteristics) || {};
     const src = (deal && deal.fact_sources) || {};
     const premise = (deal && deal.premise) || "as_is";
+    const srcNote = (t) => (!t ? null : /^user/.test(t) ? "Your answer" + (t.match(/owner-stated (\d{4}-\d{2}-\d{2})/) ? ", given " + t.match(/owner-stated (\d{4}-\d{2}-\d{2})/)[1] : "")
+      : "Records: " + String(t).replace(/_/g, " "));
     const fromRecord = (k, unit = "") => {
-      if (f[k] != null && f[k] !== "") return { hint: src[k] && !/^user/.test(src[k]) ? "Records: " + src[k] : "Your number" };
-      return rec[k] != null ? { placeholder: `${num(rec[k])}${unit} on record`, hint: src[k] } : { placeholder: "Not on record" };
+      if (f[k] != null && f[k] !== "") return { hint: src[k] && !/^user/.test(src[k]) ? srcNote(src[k]) : "Your number" };
+      return rec[k] != null ? { placeholder: `${num(rec[k])}${unit} on record`, hint: srcNote(src[k]) } : { placeholder: "Not on record" };
     };
     const m = f.mao || {};
     const form = h("form", { class: "facts", novalidate: true, onsubmit: (e) => { e.preventDefault(); submit(form, deal); } },
@@ -247,7 +261,7 @@
         field("Garage stalls", "garage_stalls", f.garage_stalls, fromRecord("garage_stalls")),
         select_("Garage", "garage_type", f.garage_type, [["", rec.garage_type ? rec.garage_type.replace("_", " ") + " on record" : "From records"], ["attached", "Attached"], ["detached", "Detached"], ["built_in", "Built in"], ["none", "None"]])),
       select_("Kind of home", "attachment", f.attachment, [["", rec.attachment && rec.attachment !== "unknown" ? rec.attachment.replace(/_/g, " ") + " on record" : "From records"],
-        ["detached", "Detached house"], ["zero_lot_line", "Zero lot line (twin home)"], ["condo", "Condo"]], src.attachment),
+        ["detached", "Detached house"], ["zero_lot_line", "Zero lot line (twin home)"], ["condo", "Condo"]], srcNote(src.attachment)),
       h("details", { class: "fold", open: Object.keys(m).length > 0 },
         h("summary", {}, "Offer math (optional)"),
         h("p", { class: "lede" }, "Fill these in and an after-repair run also gives the most you can pay."),
@@ -306,7 +320,7 @@
     } else {
       const d = S.deal, out = d.run, mb = mainBlock(out), job = d.job;
       const showJob = job && (job.state !== "done");
-      const checks = out ? [...(out.flags || []), ...(out.notes || [])] : [];
+      const checks = out ? [...plainList(d, "flags"), ...plainList(d, "notes")] : [];
       main.replaceChildren(...[
         h("header", { class: "head" }, h("div", {},
           h("h1", { class: "address" }, street(d.address)),
@@ -317,16 +331,16 @@
         out && out.provisional ? h("div", { class: "notice" }, h("h3", {}, "Provisional"),
           h("p", {}, "Comp condition was read from listing text and assessor records because photos were not available. Confidence is capped and the range is wider until photo ratings replace them.")) : null,
         mb && out.escalation_reasons && out.escalation_reasons.length ? h("div", { class: "notice stop" }, h("h3", {}, "Needs you"),
-          h("ul", {}, out.escalation_reasons.map((w) => h("li", {}, w)))) : null,
+          h("ul", {}, plainList(d, "escalation_reasons").map((w) => h("li", {}, say(w))))) : null,
         h("div", { class: "cols" },
           h("div", {},
             mb ? h("section", { class: "block" }, h("h2", {}, "The comps"),
-              h("p", { class: "lede" }, "Each sale is adjusted toward this house. Open one to see every adjustment."), compsTable(mb[1])) : null,
+              h("p", { class: "lede" }, "Each sale is adjusted toward this house. Open one to see every adjustment."), compsTable(mb[1], d.plain)) : null,
             out && (out.rates_used || []).length ? h("section", { class: "block" }, h("h2", {}, "What each feature is worth here"),
               h("p", { class: "lede" }, "Measured for this deal from the area's own sales, not from a fixed sheet."), ratesTable(out.rates_used)) : null,
             checks.length ? h("section", { class: "block" }, h("h2", {}, "Check before you trust it"),
-              h("div", { class: "notice" }, h("ul", {}, checks.map((c) => h("li", {}, c))))) : null,
-            out ? leftOut(out) : null,
+              h("div", { class: "notice" }, h("ul", {}, checks.map((c) => h("li", {}, say(c)))))) : null,
+            out ? leftOut(out, d.plain) : null,
             d.coverage && d.coverage.note ? h("section", { class: "block" }, h("h2", {}, "Where the facts came from"), h("p", { class: "sub" }, d.coverage.note),
               d.record_differences.length ? h("p", { class: "sub" }, "Your numbers differ from the record on: " + d.record_differences.map((x) => `${lineName(x.fact)} (yours ${num(x.user)}, record ${num(x.assessor)})`).join("; ") + ".") : null) : null,
             out && out.memo_markdown ? h("section", { class: "block" }, h("details", { class: "fold" }, h("summary", {}, "Full written memo"), h("pre", {}, out.memo_markdown))) : null,

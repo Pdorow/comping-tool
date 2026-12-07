@@ -36,7 +36,7 @@ ROWS = [
     ("Kind of home", "attachment", lambda c, x: KIND.get(c.get("attachment") or "", "–")),
     ("Condition", "cond", lambda c, x: COND.get(x.get("condition") or "", "–")),
 ]
-PER_PAGE = 4
+PER_PAGE = 3
 
 
 def _e(v: Any) -> str:

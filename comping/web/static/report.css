@@ -21,7 +21,7 @@ body {
 .bar button:focus-visible { outline: 3px solid rgba(0, 113, 227, .4); outline-offset: 2px; }
 .bar span { color: var(--soft); font-size: 9.5pt; }
 .sheet {
-  width: 10.2in; max-width: 100%; margin: 24px auto 48px; padding: .55in .6in;
+  width: 8.5in; max-width: 100%; margin: 24px auto 48px; padding: .5in .5in;
   background: #fff; box-shadow: 0 1px 12px rgba(0, 0, 0, .12);
 }
 p { margin: 0; }
@@ -88,7 +88,7 @@ footer {
   border-top: 1px solid var(--line); color: var(--soft); font-size: 9pt;
 }
 
-@page { size: letter landscape; margin: .45in; }
+@page { size: letter portrait; margin: .5in; }
 @media print {
   html { background: #fff; }
   .bar { display: none; }

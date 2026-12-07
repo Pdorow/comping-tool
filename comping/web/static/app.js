@@ -79,7 +79,24 @@
         h("span", { class: "street" }, street(d.address)), h("span", { class: "worth" }, r && r.point ? kusd(r.point) : ""),
         h("span", { class: "town" }, town(d.address)), h("span", { class: "state" + (attn ? " attn" : "") }, state));
     }) : [h("p", { class: "empty-list" }, "Houses you value appear here.")]));
-    foot.textContent = "Runs only on this Mac.";
+    foot.replaceChildren("Runs only on this Mac.",
+      S.env.photo_rating ? h("span", { class: "foot-ok" }, "Photo rating is on.")
+        : h("button", { class: "btn plain foot-link", type: "button", onclick: openKeySheet }, "Turn on photo rating"));
+  }
+  function openKeySheet() {
+    const input = h("input", { class: "input", type: "password", name: "key", autocomplete: "off", spellcheck: "false", placeholder: "sk-ant-…", "aria-label": "Anthropic key" });
+    const err = h("span", { class: "err", role: "alert" });
+    const form = h("form", { method: "dialog", onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      try { await api("/api/photo-key", { key: input.value.trim() }); input.value = ""; S.env.photo_rating = true; sheet.close(); renderSidebar(); }
+      catch (x) { err.textContent = x.message || "Could not save the key."; }
+    } },
+      h("header", {}, h("h2", {}, "Turn on photo rating"), h("button", { class: "btn plain", type: "button", onclick: () => sheet.close() }, "Cancel")),
+      h("div", { class: "body" },
+        h("p", { class: "hint" }, "With an Anthropic key, the tool looks at each comp's listing photos and rates its condition itself, so it does not have to guess from records. Paste your key once. It is saved only on this Mac."),
+        h("div", { class: "field" }, input)),
+      h("footer", {}, err, h("button", { class: "btn primary", type: "submit" }, "Save key")));
+    sheet.replaceChildren(form); sheet.showModal(); input.focus();
   }
 
   // ---------- the answer

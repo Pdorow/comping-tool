@@ -257,3 +257,6 @@ details.more pre { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
 .conf-why { margin: 10px 0 0; color: var(--text-2); font-size: 14px; line-height: 1.45; max-width: 62ch; }
 .step .expect { display: block; color: var(--text-2); font-size: 13px; font-weight: 400; margin-top: 2px; }
 a.btn { text-decoration: none; display: inline-block; font-size: inherit; }
+.sidebar-foot .foot-link { display: block; font-size: 12px; padding: 4px 0 0; }
+.sidebar-foot .foot-ok { display: block; padding-top: 4px; }
+.sheet .body .hint { margin: 14px 0 12px; color: var(--text-2); font-size: 14px; }

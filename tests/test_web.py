@@ -498,3 +498,20 @@ def test_report_basement_line_in_words():
     page = render_report(payload, deal)
     assert "+600 finished basement sq ft at $21.79" in page and "bsmt" not in page
     assert "Typical figure, not measured here" in page
+
+
+def test_photo_key_is_saved_privately_and_never_returned(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    app, _ = _app(tmp_path, [])
+    assert app.state()["photo_rating"] is False
+    with pytest.raises(web.BadRequest):
+        app.set_key({"key": "hello"})
+    key = "sk-ant-" + "a1B2" * 10
+    out = app.set_key({"key": key})
+    assert out == {"photo_rating": True} and key not in json.dumps(app.state())
+    f = app.data_dir / "photo-rating.key"
+    assert f.read_text().strip() == key and (f.stat().st_mode & 0o777) == 0o600
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    app2 = web.App(app.deals_dir, app.data_dir)          # a later launch picks it up
+    assert app2.state()["photo_rating"] is True
+    monkeypatch.delenv("ANTHROPIC_API_KEY")

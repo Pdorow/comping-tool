@@ -260,6 +260,38 @@ class App:
         self.token = secrets.token_urlsafe(24)
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._load_key()
+
+    # ---- photo rating key (kept in a private file on this computer only)
+
+    @property
+    def _key_file(self) -> Path:
+        return self.data_dir / "photo-rating.key"
+
+    def _load_key(self) -> None:
+        """Runs started from here inherit the key through the environment."""
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            return
+        try:
+            key = self._key_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+        if key:
+            os.environ["ANTHROPIC_API_KEY"] = key
+
+    def set_key(self, body: dict) -> dict:
+        """Save the Anthropic key the owner typed. It is written to a file only
+        they can read, never logged, and never sent back to the page."""
+        key = str(body.get("key") or "").strip()
+        if not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,300}", key):
+            raise BadRequest("That does not look like an Anthropic key. It starts with sk-ant-.")
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self._key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(key + "\n")
+        os.chmod(self._key_file, 0o600)
+        os.environ["ANTHROPIC_API_KEY"] = key
+        return {"photo_rating": True}
 
     # ---- storage
 
@@ -749,6 +781,8 @@ def make_handler(app: App, port_ref: list):
                 path = self.path.split("?", 1)[0]
                 if path == "/api/deals":
                     return self._json(app.create(body))
+                if path == "/api/photo-key":
+                    return self._json(app.set_key(body))
                 m = re.match(r"^/api/deals/([^/]+)/(run|cancel|rate|resolve)$", path)
                 if m and m.group(2) == "resolve":
                     return self._json(app.resolve(m.group(1), body))

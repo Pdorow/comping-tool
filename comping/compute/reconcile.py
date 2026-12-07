@@ -21,12 +21,16 @@ def _comp_map(rows: list[GridRow], comps: list[Comp]) -> dict[str, Comp]:
     return by_id
 
 
+BSMT_ESTIMATE_WEIGHT = 0.8     # a comp adjusted on an estimated basement size
+
+
 def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
     """Transparent reliability weights (KB 10.2, 8.8, 14.9).
 
     w = 1 / (gross_pct + 0.02); x0.5 for an unresolved issue or unknown
     concessions (applied once); x0.9 for an estimated contract date; x1.25 for
-    same subdivision; x0.75 for a contract more than 12 months old with no time
+    same subdivision; x0.8 when the finished basement line rests on an
+    estimated basement size; x0.75 for a contract more than 12 months old with no time
     line (a rare-type comp from the 24-month window, trend not significant);
     then normalised. Returns (weights, reasons) keyed by comp_id;
     each reason is a '; '-joined string.
@@ -61,6 +65,10 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
         elif c.rating_status == "assessor_prior":
             w *= 0.75
             why.append("x0.75 condition from the assessor record alone")
+        if ((getattr(c, "bsmt_source", None) or {}).get("basis") == "estimate"
+                and any(gl.line == "bsmt_finish" for gl in r.lines)):
+            w *= BSMT_ESTIMATE_WEIGHT
+            why.append(f"x{BSMT_ESTIMATE_WEIGHT:g} finished basement estimated, not on record")
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")

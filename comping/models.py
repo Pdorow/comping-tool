@@ -147,6 +147,7 @@ class Comp(_Base):
     photo_paths: list = field(default_factory=list)
     unresolved_issue: Optional[str] = None     # triggers x0.5 weight (KB 10.2)
     verification_log: list = field(default_factory=list)
+    bsmt_source: Optional[dict] = None         # where the finished basement figure came from
 
 
 @dataclass

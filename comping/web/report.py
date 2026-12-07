@@ -30,7 +30,7 @@ ROWS = [
     ("Bedrooms", None, lambda c, x: _n(c.get("beds"))),
     ("Full baths", "bath_full", lambda c, x: _n(c.get("baths_full"))),
     ("Half baths", "bath_half", lambda c, x: _n(c.get("baths_half"))),
-    ("Finished basement", "bsmt_finish", lambda c, x: _sf(c.get("bsmt_finished_sf"), zero="None")),
+    ("Finished basement", "bsmt_finish", lambda c, x: _bsmt(c, x)),
     ("Garage", "garage_stall", lambda c, x: _garage(c)),
     ("Year built", None, lambda c, x: _n(c.get("year_built"), plain=True)),
     ("Kind of home", "attachment", lambda c, x: KIND.get(c.get("attachment") or "", "–")),
@@ -69,6 +69,28 @@ def _sf(v: Any, zero: Optional[str] = None) -> str:
     if zero and float(v) == 0:
         return zero
     return f"{float(v):,.0f} sq ft"
+
+
+BSMT_TAG = {"owner": "your figure", "stated": "per listing", "listing": "per listing",
+            "photos": "per photos", "estimate": "estimated"}
+
+
+def _bsmt(c: dict, x: dict) -> str:
+    """A comp's finished basement as the run used it, with where it came from
+    when that is not the record; this house's own figure plain."""
+    src = (x or {}).get("bsmt_source") or {}
+    if src:
+        v = src.get("sf")
+        tag = BSMT_TAG.get(src.get("basis"))
+        if v is None:
+            return "Not known"
+        if src.get("basis") == "estimate":
+            if "photo" in str(src.get("note") or ""):
+                tag = "estimated from photos"
+            return f"About {float(v):,.0f} sq ft ({tag})"
+        shown = _sf(v, zero="None")
+        return f"{shown} ({tag})" if tag else shown
+    return _sf(c.get("bsmt_finished_sf"), zero="None")
 
 
 def _garage(c: dict) -> str:

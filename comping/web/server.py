@@ -524,7 +524,8 @@ class App:
                 "guess_source": {"listing_text": "listing text",
                                  "assessor_prior": "assessor card"}.get(f.get("source")),
                 "evidence": [str(x) for x in (f.get("evidence") or [])][:6],
-                "remarks": (comp.remarks or "")[:600] or None}
+                "remarks": (comp.remarks or "")[:600] or None,
+                "basement_mine": (store.get_comp_fact(cid, "bsmt_finished_sf") or {}).get("value")}
         return out
 
     def rate(self, slug: str, body: dict) -> dict:
@@ -562,6 +563,34 @@ class App:
             store.close()
         self.start(slug, capture=False, run_only=True)
         return {"slug": slug, "comp_id": comp.comp_id, "rating": rating}
+
+    def basement(self, slug: str, body: dict) -> dict:
+        """Store (or, with a blank, remove) the owner's finished basement figure
+        for one sale, then value the house again from saved data."""
+        d = self.deal_dir(slug)
+        deal = self._read_json(d / "deal.json") if d.is_dir() else None
+        if not deal:
+            raise BadRequest("unknown deal")
+        comp = self._comps(deal).get(str(body.get("comp_id") or ""))
+        if comp is None:
+            raise BadRequest("That sale is not one of this house's comps.")
+        job = self.jobs.get(slug)
+        if job and job.state == "running":
+            raise BadRequest("This house is already running. Wait for it to finish.")
+        sf = _num(body.get("sqft"), float, "finished basement")
+        if sf is not None and not 0 <= sf <= 6000:
+            raise BadRequest("Finished basement should be between 0 and 6,000 sq ft.")
+        store = self._store()
+        try:
+            if sf is None:
+                if not store.clear_comp_fact(comp.comp_id, "bsmt_finished_sf"):
+                    raise BadRequest("There is no basement figure of yours on that sale to remove.")
+            else:
+                store.set_comp_fact(comp.comp_id, "bsmt_finished_sf", sf)
+        finally:
+            store.close()
+        self.start(slug, capture=False, run_only=True)
+        return {"slug": slug, "comp_id": comp.comp_id, "sqft": sf}
 
     def resolve(self, slug: str, body: dict) -> dict:
         """Answer what the tool asked for in one go: facts about this house, a
@@ -912,7 +941,9 @@ def make_handler(app: App, port_ref: list):
                     return self._json(app.create(body))
                 if path == "/api/photo-key":
                     return self._json(app.set_key(body))
-                m = re.match(r"^/api/deals/([^/]+)/(run|cancel|rate|resolve)$", path)
+                m = re.match(r"^/api/deals/([^/]+)/(run|cancel|rate|resolve|basement)$", path)
+                if m and m.group(2) == "basement":
+                    return self._json(app.basement(m.group(1), body))
                 if m and m.group(2) == "resolve":
                     return self._json(app.resolve(m.group(1), body))
                 if m and m.group(2) == "rate":

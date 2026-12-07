@@ -71,6 +71,8 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
     details = mapper._details(capture)
     out, seen = [], set()
 
+    kind = "subject"
+
     def add(pid, row, det):
         pid = str(pid)
         if pid in seen:
@@ -85,16 +87,38 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
         if not parcel and not street:
             return
         seen.add(pid)
-        out.append({"pid": pid, "parcel": parcel, "address": street or "", "city": city or ""})
+        has = set()
+        if mapper._num(mapper._first(det.get("livingSquareFeet"), row.get("livingSquareFeet"),
+                                     det.get("squareFeet"), row.get("squareFeet"))):
+            has.add("gla_sf")
+        if mapper._num(mapper._first(det.get("yearBuilt"), row.get("yearBuilt"))):
+            has.add("year_built")
+        out.append({"pid": pid, "parcel": parcel, "address": street or "", "city": city or "",
+                    "kind": kind, "propstream_has": has})
 
     rows = mapper.dedupe_rows(mapper._all_rows(capture))
     by_pid = {mapper._pid(r, None): r for r in rows}
+    kind = "subject"
     add(subject_id, by_pid.get(str(subject_id)), details.get(str(subject_id)))
+    kind = "candidate"          # a captured detail: a comp candidate (or a twin anchor)
     for pid, det in details.items():
         add(pid, by_pid.get(pid), det)
+    kind = "area"
     for r in rows:
         add(mapper._pid(r, None), r, details.get(mapper._pid(r, None)))
     return out
+
+
+# what each source can tell us about a property; a source whose fields
+# PropStream already has for an area sale adds nothing, so that sale is not
+# looked up (subject and comp candidates always are: their record is a check)
+SOURCE_FIELDS = {"assessordata": {"gla_sf", "year_built"}}
+
+
+def adds_nothing(name: str, t: dict) -> bool:
+    fields = SOURCE_FIELDS.get(name)
+    return (t.get("kind") == "area" and fields is not None
+            and fields <= set(t.get("propstream_has") or ()))
 
 
 def _open(name: str, data_dir: Path, log):
@@ -117,7 +141,8 @@ def _open(name: str, data_dir: Path, log):
 
 
 def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optional[str] = None,
-           log: Callable[[str], None] = print, client=None, clients: Optional[dict] = None) -> dict:
+           log: Callable[[str], None] = print, client=None, clients: Optional[dict] = None,
+           scope: str = "all") -> dict:
     """{pid: record} for every target whose city has a source (records with
     found=False are kept so the caller can count misses). Each property's
     source is chosen from its postal city (source_for). Stops at the first
@@ -139,13 +164,38 @@ def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optiona
             opened[name] = _open(name, data_dir, log)
         return opened[name]
 
+    # decide first, so progress counts only what is fetched from a site
+    plan, skipped, deferred, no_source = [], 0, 0, 0
+    for t in tg:
+        src = source_for(t["city"], municipality, names)
+        if not src:
+            no_source += 1
+            log(f"assessor: no public assessor source for {t['city']!r}; "
+                f"{t['pid']} keeps PropStream facts")
+            continue
+        if adds_nothing(src[0], t):
+            skipped += 1
+            continue
+        try:
+            cached = _is_cached(src[0], src[1], t, Path(data_dir))
+        except Exception:
+            cached = False
+        if scope == "comps" and t["kind"] == "area" and not cached:
+            deferred += 1
+            continue
+        plan.append((t, src, cached))
+    new_n = sum(1 for p in plan if not p[2])
+    parts = [f"assessor: {new_n} to look up"]
+    if len(plan) - new_n:
+        parts.append(f"{len(plan) - new_n} already saved")
+    if skipped:
+        parts.append(f"{skipped} area sales skipped (PropStream already has what this source gives)")
+    if deferred:
+        parts.append(f"{deferred} area sales left for later")
+    log(", ".join(parts))
+    done = 0
     try:
-        for i, t in enumerate(tg, 1):
-            src = source_for(t["city"], municipality, names)
-            if not src:
-                log(f"assessor: no public assessor source for {t['city']!r}; "
-                    f"{t['pid']} keeps PropStream facts")
-                continue
+        for t, src, cached in plan:
             name, muni = src
             c = get(name)
             if name == "accurate":
@@ -167,8 +217,10 @@ def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optiona
             recs[t["pid"]] = rec if rec is not None else {"found": False}
             if rec is not None:
                 rec.setdefault("source_name", name)
-            if i % 10 == 0:
-                log(f"assessor: {i}/{len(tg)} looked up")
+            if not cached:
+                done += 1
+                if done % 10 == 0:
+                    log(f"assessor: {done}/{new_n} looked up")
     finally:
         for c in opened.values():
             c.__exit__(None, None, None)
@@ -224,7 +276,7 @@ def subject_id_of(capture: dict) -> str:
 
 def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Path,
             municipality: Optional[str] = None, effective_date: Optional[str] = None,
-            log: Callable[[str], None] = print) -> dict:
+            log: Callable[[str], None] = print, scope: str = "all") -> dict:
     """Re-build <out>/deal.json from <out>/capture.json with assessor facts."""
     cap = json.loads((out / "capture.json").read_text())
     sid = subject_id_of(cap)                 # before the twin searches (other anchors) join
@@ -236,7 +288,7 @@ def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Pat
         log(f"merged {tw.name}: {len(t.get('details') or {})} details, "
             f"{len(t.get('comparables') or [])} searches")
     old = json.loads((out / "deal.json").read_text()) if (out / "deal.json").exists() else {}
-    recs = gather(cap, sid, data_dir, municipality, log=log)
+    recs = gather(cap, sid, data_dir, municipality, log=log, scope=scope)
     eff = effective_date or old.get("effective_date") or _date.today().isoformat()
     photo_dir = out / "photos"
     deal = mapper.build_deal(cap, subject_property_id=sid, purpose=purpose, premise=premise,
@@ -276,7 +328,8 @@ def _is_cached(name: str, muni, t: dict, data_dir: Path) -> bool:
     return True
 
 
-def lookup_estimate(capture: dict, data_dir: Path, municipality: Optional[str] = None) -> dict:
+def lookup_estimate(capture: dict, data_dir: Path, municipality: Optional[str] = None,
+                    scope: str = "all") -> dict:
     """{"targets", "new", "low_s", "high_s"}: how many properties the assessor
     step will look up that are not saved yet, and how long that takes at the
     3 to 5 second pace. Reads only the saved cache, never the network."""
@@ -286,12 +339,14 @@ def lookup_estimate(capture: dict, data_dir: Path, municipality: Optional[str] =
     new, reqs = 0, 0
     for t in tg:
         src = source_for(t["city"], municipality, names)
-        if not src:
+        if not src or adds_nothing(src[0], t):
             continue
         try:
             hit = _is_cached(src[0], src[1], t, Path(data_dir))
         except Exception:          # an estimate must never stop a run
             hit = False
+        if not hit and scope == "comps" and t.get("kind") == "area":
+            continue
         if not hit:
             new += 1
             reqs += REQUESTS_PER_LOOKUP.get(src[0], 1)

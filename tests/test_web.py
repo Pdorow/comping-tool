@@ -339,7 +339,8 @@ def test_running_step_carries_expectation_and_elapsed(tmp_path):
     gate.set()
     _wait(job)
     st = job.to_dict()["steps"]
-    assert st[1]["expect"] == "A few seconds" and all(s["state"] == "done" for s in st)
+    assert st[1]["expect"] == "A few seconds"
+    assert [s["state"] for s in st] == ["done", "done", "skipped", "skipped"]
 
 
 # --- printable comp report ---------------------------------------------------

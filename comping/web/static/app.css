@@ -260,3 +260,12 @@ a.btn { text-decoration: none; display: inline-block; font-size: inherit; }
 .sidebar-foot .foot-link { display: block; font-size: 12px; padding: 4px 0 0; }
 .sidebar-foot .foot-ok { display: block; padding-top: 4px; }
 .sheet .body .hint { margin: 14px 0 12px; color: var(--text-2); font-size: 14px; }
+
+/* first value shown while the area sales are checked */
+.refine { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 14px 0 12px; padding: 10px 14px; border-radius: 12px; background: var(--fill); font-size: 14px; }
+.refine-text { flex: 1 1 260px; color: var(--text); }
+.refine-text small { display: block; color: var(--text-3); margin-top: 2px; }
+.refine-track { flex: 0 0 140px; height: 4px; border-radius: 2px; background: var(--fill-2); overflow: hidden; }
+.refine-fill { height: 100%; background: var(--blue); transition: width .4s ease; }
+.linkish { background: none; border: 0; padding: 0; color: var(--blue); font: inherit; cursor: pointer; }
+.moved { margin-top: 10px; font-size: 14px; color: var(--text-2); }

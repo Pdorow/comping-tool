@@ -855,6 +855,9 @@ def is_image(body: Optional[bytes]) -> bool:
     return body.startswith(_IMAGE_MAGIC) or (body[:4] == b"RIFF" and body[8:12] == b"WEBP")
 
 
+PHOTO_PROGRESS_EVERY = 25     # a progress line so a long download never looks stuck
+
+
 def _download(request, plan: list, photo_dir: Path, run: Runner) -> tuple[int, int]:
     got = failed = 0
     bad_streak = 0
@@ -887,6 +890,9 @@ def _download(request, plan: list, photo_dir: Path, run: Runner) -> tuple[int, i
                 run.log("photo server keeps failing; skipping the remaining photos")
                 failed += len(plan) - got - failed
                 break
+        done = got + failed
+        if done % PHOTO_PROGRESS_EVERY == 0 and done < len(plan):
+            run.log(f"photos: {done} of {len(plan)} done")
         _pause(PHOTO_PAUSE_S)
     run.log(f"photos: {got} saved, {failed} not saved")
     return got, failed

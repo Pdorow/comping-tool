@@ -193,6 +193,15 @@ def extra_to_facts(extra: dict) -> dict:
 
 # ------------------------------------------------------------------ jobs
 
+def expect_rating(n: int) -> str:
+    """Time for the valuation step when n sales still need their photos rated."""
+    if n <= 0:
+        return "A few seconds"
+    lo, hi = max(1, round(n * 0.3)), max(2, round(n * 1.0))
+    return (f"About {lo} to {hi} minutes: rating the photos of {n} sale"
+            f"{'' if n == 1 else 's'} (only the first time)")
+
+
 def expect_lookups(est: dict) -> str:
     """'About 18 to 30 minutes for 176 properties not looked up before' or
     'A few seconds, already saved'."""
@@ -266,18 +275,13 @@ class App:
 
     @property
     def _key_file(self) -> Path:
-        return self.data_dir / "photo-rating.key"
+        from comping.keyfile import key_path
+        return key_path(self.data_dir)
 
     def _load_key(self) -> None:
         """Runs started from here inherit the key through the environment."""
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            return
-        try:
-            key = self._key_file.read_text(encoding="utf-8").strip()
-        except OSError:
-            return
-        if key:
-            os.environ["ANTHROPIC_API_KEY"] = key
+        from comping.keyfile import load_photo_key
+        load_photo_key(self.data_dir)
 
     def set_key(self, body: dict) -> dict:
         """Save the Anthropic key the owner typed. It is written to a file only
@@ -667,7 +671,7 @@ class App:
         if step["key"] == "capture":
             return "Usually 3 to 6 minutes after you sign in"
         if step["key"] == "run":
-            return "A few seconds"
+            return expect_rating(self._photos_to_rate(d))
         if step["key"] == "rebuild":
             try:
                 from comping.assessor.gather import lookup_estimate
@@ -677,6 +681,29 @@ class App:
                 return "Depends on how many properties are new"
             return expect_lookups(est)
         return ""
+
+    def _photos_to_rate(self, d: Path) -> int:
+        """Sales with photos and no saved rating yet: the run rates each one
+        (about half a minute apiece). 0 when photo rating is off."""
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            return 0
+        deal = self._read_json(d / "deal.json") or {}
+        todo = [c for c in deal.get("candidates") or []
+                if isinstance(c, dict) and c.get("photo_paths") and c.get("comp_id")]
+        if not todo:
+            return 0
+        store = self._store()
+        try:
+            n = 0
+            for c in todo:
+                lk = str((c.get("source_ids") or {}).get("listing_id") or "") or "default"
+                if not store.get_rating(c["comp_id"], lk):
+                    n += 1
+            return n
+        except Exception:
+            return 0
+        finally:
+            store.close()
 
     def cancel(self, slug: str) -> None:
         job = self.jobs.get(slug)

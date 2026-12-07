@@ -138,6 +138,8 @@
         h("span", { class: "chip info" }, `${b.n_comps} comp${b.n_comps === 1 ? "" : "s"}`),
         out.provisional ? h("span", { class: "chip fair" }, "Provisional") : null),
       (d.plain || {}).confidence ? h("p", { class: "conf-why" }, d.plain.confidence.text) : null,
+      d.job && d.job.state === "done" && d.job.moved ? h("p", { class: "moved" }, d.job.moved) : null,
+      d.job && d.job.state === "done" && d.job.refine_stopped ? h("p", { class: "moved" }, "Refining stopped. This is the first value.") : null,
       rangePlot(b),
       out.provisional ? h("p", { class: "note" }, h("strong", {}, "Provisional. "),
         guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated ${ratedFrom(b.comps, guessed.length)}, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
@@ -237,7 +239,7 @@
     return h("section", { class: "card", id: "progress", "aria-live": "polite" },
       h("h2", {}, running ? "Working on it" : job.state === "failed" ? "It stopped before finishing" : "Stopped"),
       capturing ? h("div", { class: "callout" }, h("strong", {}, "Sign in to PropStream"), "A PropStream window just opened. Sign in there and leave it open. Everything after that is automatic.") : null,
-      h("ol", { class: "steps" }, job.steps.map((st) => h("li", { class: "step " + st.state }, h("span", { class: "mark" }),
+      h("ol", { class: "steps" }, job.steps.filter((st) => st.state !== "skipped" && !(running && st.key && st.key.startsWith("refine"))).map((st) => h("li", { class: "step " + st.state }, h("span", { class: "mark" }),
         h("span", {}, st.label, st.state === "running" && (st.expect || st.elapsed != null)
           ? h("small", { class: "expect" }, [st.expect, st.elapsed != null ? clock(st.elapsed) + " so far" : null].filter(Boolean).join(" · ")) : null)))),
       job.state === "failed" ? h("p", { class: "err" }, job.error || "Something went wrong.") : null,
@@ -245,6 +247,22 @@
         running ? h("button", { class: "btn", type: "button", onclick: async () => { await api(`/api/deals/${d.slug}/cancel`, {}); loadDeal(d.slug); } }, "Stop")
           : h("button", { class: "btn primary", type: "button", onclick: () => rerun(d, {}) }, "Try again"))),
       h("details", { class: "more" }, h("summary", {}, "Show the log"), h("pre", {}, job.log.join("\n"))));
+  }
+
+  // while the first value is shown and the area sales are checked
+  function refineBar(job, d) {
+    const p = job.progress, left = p && p.minutes_left;
+    const line = job.step === "refine_run" ? "Putting the area sales into the value."
+      : p ? `Refining: ${p.done} of ${p.total} area sales checked${left ? `, about ${left} minute${left === 1 ? "" : "s"} left` : ""}.`
+        : "Refining: starting on the area sales.";
+    const total = p ? p.total : null;
+    return h("section", { class: "refine", "aria-live": "polite" },
+      h("div", { class: "refine-text" },
+        h("strong", {}, "First value. "),
+        total ? `Still checking ${total} area sales to refine it.` : "Still checking the area sales to refine it.",
+        h("small", {}, line)),
+      p && p.total ? h("div", { class: "refine-track" }, h("div", { class: "refine-fill", style: `width:${Math.round(100 * p.done / p.total)}%` })) : null,
+      h("button", { class: "linkish", type: "button", onclick: async () => { await api(`/api/deals/${d.slug}/cancel`, {}); loadDeal(d.slug); } }, "Stop refining"));
   }
 
   // ---------- this house
@@ -487,13 +505,16 @@
         h("p", { class: "disclaimer" }, "This is a comp analysis, not an appraisal.")));
       return;
     }
-    const out = d.run, mb = mainBlock(out), job = d.job, jobUp = job && job.state !== "done";
+    const out = d.run, mb = mainBlock(out), job = d.job;
+    const refining = !!(job && job.refining && mb);          // the first value is up; checking area sales
+    const jobUp = job && job.state !== "done" && !refining;
     const hero = jobUp ? progressCard(job, d) : d.needs.length ? needsCard(d) : mb ? answerCard(d, mb) : needsCard({ ...d, needs: [{ kind: "run" }] });
     const sub = [town(d.address), d.premise === "arv" ? "After repairs" : "As it sits",
       d.counts.area_sales ? `${d.counts.candidates} nearby sales checked` : null].filter(Boolean).join(", ");
     main.replaceChildren(h("div", { class: "page" }, [
       h("header", { class: "title-row" }, [h("div", {}, h("h1", { class: "title" }, street(d.address)), h("p", { class: "subtitle" }, sub)),
         out && !jobUp ? h("a", { class: "btn", href: `/report/${encodeURIComponent(d.slug)}`, target: "_blank", rel: "noopener" }, "Export report") : null].filter(Boolean)),
+      refining ? refineBar(job, d) : null,
       hero,
       !jobUp && d.needs.length && mb ? answerCard(d, mb) : null,
       factsCard(d),

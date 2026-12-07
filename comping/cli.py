@@ -165,7 +165,7 @@ def cmd_capture(args) -> int:
         try:
             deal = rebuild(Path(args.out), premise=args.premise, purpose=args.purpose,
                            extra=runner.load_extra(args.extra), data_dir=runner.data_dir(),
-                           municipality=args.municipality)
+                           municipality=args.municipality, scope=args.scope)
         except AssessorBlocked as e:
             print(f"rebuild stopped: {e}", file=sys.stderr)
             return 3
@@ -229,6 +229,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="rebuild: re-make deal.json from a saved capture, with assessor facts; "
                          "twins: the twin-home pull of an --anchors plan into --out")
     cp.add_argument("--anchors", help="twin pull plan YAML (pulls/twins-*.yaml)")
+    cp.add_argument("--scope", choices=["all", "comps"], default="all",
+                    help="rebuild: comps = look up only the subject and comp candidates "
+                         "(area sales use saved records or PropStream facts); a first pass")
     cp.add_argument("--address", help='"<street>, <city>, WI"')
     cp.add_argument("--out", help="output folder, e.g. deals/<slug>")
     cp.add_argument("--premise", choices=["as_is", "arv"], default="as_is")

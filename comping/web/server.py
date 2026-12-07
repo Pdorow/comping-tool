@@ -232,7 +232,40 @@ class Job:
         self.started = time.time()
         self.finished: Optional[float] = None
         self.proc: Optional[subprocess.Popen] = None
+        self.first_point: Optional[float] = None     # the first value, shown at once
+        self.moved: Optional[str] = None             # note when refining moved it > 2%
+        self.refine_stopped = False
         self._lock = threading.Lock()
+
+    def refining(self) -> bool:
+        return (self.state == "running" and self.index < len(self.steps)
+                and bool(self.steps[self.index].get("refine")))
+
+    def progress(self) -> Optional[dict]:
+        """While area sales are checked: {done, total, minutes_left} from the
+        step's own 'assessor: i/n looked up' lines and its pace so far."""
+        if not self.refining() or self.steps[self.index]["key"] != "refine_lookup":
+            return None
+        step = self.steps[self.index]
+        done, total = 0, None
+        for ln in reversed(self.log):
+            m = re.match(r"assessor: (\d+)/(\d+) looked up", ln)
+            if m:
+                done, total = int(m.group(1)), int(m.group(2))
+                break
+            m = re.match(r"assessor: (\d+) to look up", ln)
+            if m:
+                total = int(m.group(1))
+                break
+            if ln.startswith("== "):
+                break
+        if total is None:
+            return None
+        left = None
+        if done and step.get("began"):
+            per = (time.time() - step["began"]) / done
+            left = max(1, round(per * (total - done) / 60))
+        return {"done": done, "total": total, "minutes_left": left}
 
     def say(self, line: str) -> None:
         with self._lock:
@@ -245,15 +278,36 @@ class Job:
                 "slug": self.slug, "state": self.state, "error": self.error,
                 "step": self.steps[min(self.index, len(self.steps) - 1)]["key"],
                 "steps": [{"key": s["key"], "label": s["label"],
-                           "state": ("done" if i < self.index or self.state == "done"
+                           "state": ("skipped" if s.get("skipped")
+                                     else "done" if i < self.index or self.state == "done"
                                      else self.state if i == self.index else "waiting"),
                            "expect": s.get("expect"),
                            "elapsed": (round((s.get("ended") or time.time()) - s["began"])
                                        if s.get("began") else None)}
                           for i, s in enumerate(self.steps)],
                 "log": self.log[-120:], "run_id": self.run_id,
+                "first_value": self.first_point is not None,
+                "refining": self.refining(), "progress": self.progress(),
+                "moved": self.moved, "refine_stopped": self.refine_stopped,
                 "seconds": round((self.finished or time.time()) - self.started),
             }
+
+
+def run_point(out: dict) -> Optional[float]:
+    """The value of a run's own premise (after repairs, else as is)."""
+    for k in (out.get("premise"), "arv", "market_as_is", "as_is"):
+        b = out.get(k) if isinstance(k, str) else None
+        if isinstance(b, dict) and isinstance(b.get("point"), (int, float)):
+            return float(b["point"])
+    return None
+
+
+def moved_note(first: Optional[float], final: Optional[float]) -> Optional[str]:
+    """One line when checking the area sales moved the value more than 2%."""
+    if not first or final is None or abs(final - first) / first <= 0.02:
+        return None
+    return (f"The value moved from ${first:,.0f} to ${final:,.0f} after checking the "
+            "area sales.")
 
 
 Spawn = Callable[..., subprocess.Popen]
@@ -602,11 +656,21 @@ class App:
                 steps.append({"key": "capture", "label": "Pull sales from PropStream",
                               "argv": self._argv("capture", "deal", "--address",
                                                  meta["address"], *common)})
-            if not run_only:
-                steps.append({"key": "rebuild", "label": "Look up public assessor records",
-                              "argv": self._argv("capture", "rebuild", *common)})
-            steps.append({"key": "run", "label": "Value the house",
-                          "argv": self._argv("run", str(d / "deal.json"), "--json", "--best-effort")})
+            run_argv = self._argv("run", str(d / "deal.json"), "--json", "--best-effort")
+            if run_only:
+                steps.append({"key": "run", "label": "Value the house", "argv": run_argv})
+            else:
+                # a first value fast: records for the subject and comps only, value,
+                # then check the area sales and refine the value in place
+                steps += [
+                    {"key": "rebuild", "label": "Look up records for the comps",
+                     "argv": self._argv("capture", "rebuild", *common, "--scope", "comps")},
+                    {"key": "run", "label": "Value the house", "argv": run_argv,
+                     "first": True},
+                    {"key": "refine_lookup", "label": "Check area sales", "refine": True,
+                     "argv": self._argv("capture", "rebuild", *common)},
+                    {"key": "refine_run", "label": "Refine the value", "refine": True,
+                     "argv": run_argv}]
             job = Job(slug, steps)
             self.jobs[slug] = job
         threading.Thread(target=self._work, args=(job, d), daemon=True).start()
@@ -617,10 +681,16 @@ class App:
         finished_ok = False
         for i, step in enumerate(job.steps):
             job.index = i
+            if step["key"] == "refine_lookup" and not self._refine_needed(d):
+                for s_ in job.steps[i:]:
+                    s_["skipped"] = True
+                job.say("Area sales already checked: the first value is the value.")
+                finished_ok = True
+                break
             step["expect"] = self._expect(step, d)
             step["began"] = time.time()
             job.say(f"== {step['label']}")
-            quiet = step["key"] == "run"        # its stdout is one JSON document
+            quiet = step["key"] in ("run", "refine_run")   # stdout is one JSON document
             try:
                 proc = self.spawn(step["argv"], cwd=str(self.cwd), env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT if not quiet
@@ -638,11 +708,23 @@ class App:
             job.proc = None
             if job.state == "cancelled":
                 break
+            if job.refine_stopped:
+                job.say("Refining stopped. The first value stands.")
+                finished_ok = True
+                break
             if quiet and code == 0:
                 try:
                     out = json.loads("".join(captured))
                     job.run_id = out.get("run_id")
                     job.say(f"status: {out.get('status')}")
+                    point = run_point(out)
+                    if step.get("first"):
+                        job.first_point = point
+                        self._remember_run(d, job.run_id)   # shown now; kept if refining stops
+                    elif step["key"] == "refine_run":
+                        job.moved = moved_note(job.first_point, point)
+                        if job.moved:
+                            job.say(job.moved)
                     for r in out.get("escalation_reasons") or []:
                         job.say(f"needs a person: {r}")
                 except ValueError:
@@ -659,12 +741,24 @@ class App:
         else:
             finished_ok = True
         if job.run_id:
-            meta = self._meta(d)
-            meta["last_run_id"] = job.run_id
-            self._save_meta(d, meta)
+            self._remember_run(d, job.run_id)
         job.finished = time.time()
         if finished_ok:
             job.state = "done"
+
+    def _remember_run(self, d: Path, run_id: str) -> None:
+        meta = self._meta(d)
+        meta["last_run_id"] = run_id
+        self._save_meta(d, meta)
+
+    def _refine_needed(self, d: Path) -> bool:
+        """True when the area-sale check would fetch something new."""
+        try:
+            from comping.assessor.gather import lookup_estimate
+            cap = self._read_json(d / "capture.json") or {}
+            return lookup_estimate(cap, self.data_dir).get("new", 0) > 0
+        except Exception:          # no readable capture: nothing more to check
+            return False
 
     def _expect(self, step: dict, d: Path) -> str:
         """An honest time expectation for one step, in plain words."""
@@ -672,11 +766,14 @@ class App:
             return "Usually 3 to 6 minutes after you sign in"
         if step["key"] == "run":
             return expect_rating(self._photos_to_rate(d))
-        if step["key"] == "rebuild":
+        if step["key"] == "refine_run":
+            return "Under a minute"
+        if step["key"] in ("rebuild", "refine_lookup"):
             try:
                 from comping.assessor.gather import lookup_estimate
                 cap = self._read_json(d / "capture.json") or {}
-                est = lookup_estimate(cap, self.data_dir)
+                est = lookup_estimate(cap, self.data_dir,
+                                      scope="comps" if step["key"] == "rebuild" else "all")
             except Exception:
                 return "Depends on how many properties are new"
             return expect_lookups(est)
@@ -706,9 +803,14 @@ class App:
             store.close()
 
     def cancel(self, slug: str) -> None:
+        """Stop a running job. While the value is being refined the first
+        value stays: the job ends as done, with refining stopped."""
         job = self.jobs.get(slug)
         if job and job.state == "running":
-            job.state, job.error = "cancelled", "Stopped."
+            if job.refining() and job.first_point is not None:
+                job.refine_stopped = True
+            else:
+                job.state, job.error = "cancelled", "Stopped."
             if job.proc:
                 job.proc.terminate()
 

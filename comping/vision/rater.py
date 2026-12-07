@@ -49,8 +49,10 @@ RATING_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {"field": {"type": "string"},
-                               "record": {}, "photos_show": {"type": "string"}},
-                "required": ["field", "photos_show"],
+                               "record": {"type": ["string", "number", "boolean", "null"]},
+                               "photos_show": {"type": "string"}},
+                "required": ["field", "record", "photos_show"],
+                "additionalProperties": False,
             },
         },
     },
@@ -222,4 +224,46 @@ def rate_listing(photo_paths: list[str], remarks: Optional[str] = None, *,
     text = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
     rating = validate_rating(_extract_json(text))
     rating.update({"prompt_version": PROMPT_VERSION, "model": model, "n_photos": n})
+    usage = _usage(resp)
+    if usage:
+        rating["usage"] = usage
+        _log_usage(model, n, usage)
     return rating
+
+
+# $ per million tokens (input, output); unknown models are logged without a cost
+PRICES = {"claude-sonnet-5-5": (2.0, 10.0)}
+
+
+def _usage(resp) -> Optional[dict]:
+    u = getattr(resp, "usage", None)
+    if u is None:
+        return None
+    inp, out = getattr(u, "input_tokens", None), getattr(u, "output_tokens", None)
+    if not isinstance(inp, int) or not isinstance(out, int):
+        return None
+    return {"input_tokens": inp, "output_tokens": out}
+
+
+def usage_cost(model: str, usage: dict) -> Optional[float]:
+    price = PRICES.get(model)
+    if not price:
+        return None
+    return round(usage["input_tokens"] / 1e6 * price[0]
+                 + usage["output_tokens"] / 1e6 * price[1], 4)
+
+
+def _log_usage(model: str, n_photos: int, usage: dict) -> None:
+    """Append one line per rating call to <data dir>/photo-usage.jsonl (token
+    counts and estimated cost only; never the key or the photos)."""
+    import time
+    from pathlib import Path
+    try:
+        d = Path(os.environ.get("COMPING_DATA_DIR", "data"))
+        d.mkdir(parents=True, exist_ok=True)
+        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model,
+               "n_photos": n_photos, **usage, "cost_usd": usage_cost(model, usage)}
+        with open(d / "photo-usage.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass

@@ -172,3 +172,37 @@ def test_expect_rating_words():
     assert expect_rating(0) == "A few seconds"
     assert expect_rating(9).startswith("About 3 to 9 minutes: rating the photos of 9 sales")
     assert "1 sale " in expect_rating(1)
+
+
+def test_token_usage_is_kept_and_logged_with_a_cost(tmp_path, monkeypatch):
+    from comping.vision.rater import rate_listing
+    monkeypatch.setenv("COMPING_DATA_DIR", str(tmp_path / "d"))
+    c = _Client()
+    orig = c.create
+
+    def create(**kw):
+        r = orig(**kw)
+        r.usage = types.SimpleNamespace(input_tokens=30000, output_tokens=1500)
+        return r
+    c.create = create
+    r = rate_listing(_photos(tmp_path, 2, (400, 300)), client=c, model="claude-sonnet-5-5")
+    assert r["usage"] == {"input_tokens": 30000, "output_tokens": 1500}
+    rows = [json.loads(x) for x in (tmp_path / "d" / "photo-usage.jsonl").read_text().splitlines()]
+    assert rows[0]["cost_usd"] == pytest.approx(0.075) and rows[0]["n_photos"] == 2
+
+
+def test_rating_schema_meets_structured_output_rules():
+    """The API refuses (400) any object without additionalProperties false; keep
+    every property required and every sub-schema typed."""
+    from comping.vision.rater import RATING_SCHEMA
+
+    def walk(s, path="$"):
+        if s.get("type") == "object":
+            assert s.get("additionalProperties") is False, path
+            assert set(s.get("required") or []) == set(s["properties"]), path
+            for k, v in s["properties"].items():
+                assert v, f"{path}.{k} has an empty schema"
+                walk(v, f"{path}.{k}")
+        if s.get("type") == "array":
+            walk(s["items"], path + "[]")
+    walk(RATING_SCHEMA)

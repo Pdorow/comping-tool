@@ -206,3 +206,24 @@ def test_rating_schema_meets_structured_output_rules():
         if s.get("type") == "array":
             walk(s["items"], path + "[]")
     walk(RATING_SCHEMA)
+
+
+def test_owner_rating_given_before_photos_survives_a_new_listing_key(store):
+    """Paul rated a comp with no photos (key "default"); a later pull brings its
+    listing photos (key = listing id). His rating still wins; no photo call."""
+    from _synth import arv_deal
+    from comping.models import Comp
+    from comping.pipeline.review import set_owner_rating
+    from comping.pipeline.run import listing_key, run_deal
+    deal = arv_deal()
+    owner = deal["candidates"][2]
+    before = dict(owner, source_ids={k: v for k, v in (owner.get("source_ids") or {}).items()
+                                     if k != "listing_id"})
+    set_owner_rating(store, Comp.from_dict(before), "C5", "owner knows it")
+    owner["source_ids"] = dict(owner.get("source_ids") or {}, listing_id="L-999")
+    assert listing_key(Comp.from_dict(owner)) == "L-999"
+    rater = FakeRater()
+    run_deal(deal, store, rater=rater)
+    assert store.get_rating(owner["comp_id"], "L-999") is None
+    with_photos = [c for c in deal["candidates"] if c.get("photo_paths") and c.get("source_ids")]
+    assert rater.calls == len(with_photos) - (1 if owner.get("photo_paths") else 0)

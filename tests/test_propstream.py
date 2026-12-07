@@ -340,3 +340,16 @@ def test_subject_fact_notes_label_the_source(cap):
     assert deal["subject_fact_sources"]["year_built"] == "user (--extra): owner-stated (believes)"
     assert deal["subject"]["characteristics"]["year_built"] == 1996
     assert "fact_notes" not in deal["subject"]
+
+
+def test_image_set_dated_just_after_the_sale_counts():
+    from datetime import timedelta
+    sale = date(2026, 8, 31)
+    sets = lambda days: {"imageSets": [{"date": (sale + timedelta(days=days)).isoformat(),
+                                        "images": [{"url": "https://images.example/1"}]}]}
+    s = pick_image_set(sets(14), sale)           # posted two weeks after closing
+    assert s and s["date"] == sale + timedelta(days=14)
+    assert pick_image_set(sets(60), sale) is None   # later: could be after work
+    # a set before the sale still wins over one just after it
+    both = {"imageSets": sets(-30)["imageSets"] + sets(5)["imageSets"]}
+    assert pick_image_set(both, sale)["date"] == sale - timedelta(days=30)

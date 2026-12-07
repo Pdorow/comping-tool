@@ -8,6 +8,7 @@ so re-running only fetches what is new.
 from __future__ import annotations
 
 import json
+from datetime import date as _date
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -236,7 +237,7 @@ def rebuild(out: Path, *, premise: str, purpose: str, extra: dict, data_dir: Pat
     old = json.loads((out / "deal.json").read_text()) if (out / "deal.json").exists() else {}
     sid = subject_id_of(cap)
     recs = gather(cap, sid, data_dir, municipality, log=log)
-    eff = effective_date or old.get("effective_date")
+    eff = effective_date or old.get("effective_date") or _date.today().isoformat()
     photo_dir = out / "photos"
     deal = mapper.build_deal(cap, subject_property_id=sid, purpose=purpose, premise=premise,
                              effective_date=eff, photo_dir=str(photo_dir) if photo_dir.exists() else None,

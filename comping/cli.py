@@ -243,6 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    from comping.keyfile import load_photo_key
+    load_photo_key()            # the key saved from the interface, if any (never printed)
     return int(args.fn(args) or 0)
 
 

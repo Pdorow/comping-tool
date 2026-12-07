@@ -470,7 +470,7 @@
         h("div", { class: "group" }, h("h3", {}, "Which value do you want?"), tiles), arv,
         h("div", { class: "group" }, h("h3", {}, "What you know about the house"),
           h("p", { class: "small" }, "Blank fields use the public record. Your numbers always win."), h("div", { class: "group" }, known))),
-      h("footer", {}, d.has_capture ? h("button", { class: "btn plain", type: "button", title: "Opens PropStream again to get the newest sales", onclick: () => send(true) }, "Pull fresh sales from PropStream") : h("span", {}),
+      h("footer", {}, d.has_capture ? h("button", { class: "btn plain", type: "button", title: "Opens PropStream again to get the newest sales and their listing photos", onclick: () => send(true) }, "Pull fresh sales and photos from PropStream") : h("span", {}),
         h("div", { class: "go" }, err, h("button", { class: "btn primary", type: "submit" }, "Save and update value"))));
     sheet.replaceChildren(form); sheet.showModal();
   }

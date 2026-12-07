@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -409,10 +409,18 @@ def _classify(txn: Optional[dict], detail: dict) -> tuple[str, Optional[str], li
 
 # ---------------------------------------------------------------- image sets
 
+# a set dated this few days after the closing still shows the house as sold:
+# PropStream often dates the listing's set when the sale is posted, and no
+# remodel fits in three weeks
+AFTER_SALE_GRACE_DAYS = 21
+
+
 def select_image_set(detail: Optional[dict], sale_date: Optional[date],
                      max_months_before: int = 12) -> tuple[Optional[dict], str]:
-    """(set, note). A set qualifies when dated on or before the sale date and
-    within max_months_before months of it; the latest such set wins."""
+    """(set, note). A set qualifies when dated on or before the sale date (or at
+    most AFTER_SALE_GRACE_DAYS after it) and within max_months_before months
+    before it; the latest set on or before the sale wins, else the earliest in
+    the grace window."""
     sets = (detail or {}).get("imageSets") or []
     if sale_date is None:
         return None, "no sale date; image sets cannot be matched to a sale"
@@ -432,6 +440,13 @@ def select_image_set(detail: Optional[dict], sale_date: Optional[date],
         d, i, urls = max(ok, key=lambda x: x[0])
         return ({"date": d, "index": i, "urls": urls},
                 f"image set dated {d} qualifies for sale {sale_date}")
+    grace = sale_date + timedelta(days=AFTER_SALE_GRACE_DAYS)
+    soon = [x for x in dated if sale_date < x[0] <= grace and x[2]]
+    if soon:
+        d, i, urls = min(soon, key=lambda x: x[0])
+        return ({"date": d, "index": i, "urls": urls},
+                f"image set dated {d} qualifies for sale {sale_date} "
+                f"({(d - sale_date).days} days after it, too soon for work to change the house)")
     parts = []
     after = [x[0] for x in dated if x[0] > sale_date]
     old = [x[0] for x in dated if x[0] < floor]

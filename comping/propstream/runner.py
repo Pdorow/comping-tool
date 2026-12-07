@@ -845,6 +845,16 @@ def twins(args) -> int:
             ctx.close()
 
 
+_IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
+
+
+def is_image(body: Optional[bytes]) -> bool:
+    """A JPEG, PNG, GIF or WebP file, not an error page served with status 200."""
+    if not body or len(body) < 64:
+        return False
+    return body.startswith(_IMAGE_MAGIC) or (body[:4] == b"RIFF" and body[8:12] == b"WEBP")
+
+
 def _download(request, plan: list, photo_dir: Path, run: Runner) -> tuple[int, int]:
     got = failed = 0
     bad_streak = 0
@@ -856,7 +866,9 @@ def _download(request, plan: list, photo_dir: Path, run: Runner) -> tuple[int, i
         err = None
         try:
             resp = request.get(item["url"], timeout=30000)
-            ok = resp.ok and resp.body()
+            ok = resp.ok and is_image(resp.body())
+            if resp.ok and not ok:
+                err = "not an image"
         except Exception as e:
             ok, resp = False, None
             err = str(e).splitlines()[0][:160]
@@ -868,7 +880,7 @@ def _download(request, plan: list, photo_dir: Path, run: Runner) -> tuple[int, i
         else:
             failed += 1
             bad_streak += 1
-            status = resp.status if resp is not None else (err or "error")
+            status = err if err else (resp.status if resp is not None else "error")
             if bad_streak == 1 or bad_streak % 10 == 0:
                 run.log(f"photo {item['url']}: {status}")
             if bad_streak >= 5 and got == 0:

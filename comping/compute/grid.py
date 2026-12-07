@@ -282,8 +282,10 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
     diff_line("gla", sc.gla_sf, cc.gla_sf, "gla", "sf", rates.gla_threshold_sf or 0.0)
     diff_line("bath_full", sc.baths_full, cc.baths_full, "bath_full", "full bath")
     diff_line("bath_half", sc.baths_half, cc.baths_half, "bath_half", "half bath")
+    bsrc = getattr(comp, "bsmt_source", None) or {}
     diff_line("bsmt_finish", sc.bsmt_finished_sf, cc.bsmt_finished_sf, "bsmt_finish",
-              "finished bsmt sf")
+              "finished bsmt sf" + (f" ({bsrc['note']})" if bsrc.get("note") and bsrc.get(
+                  "basis") in ("owner", "stated", "listing", "photos", "estimate") else ""))
     diff_line("garage_stall", sc.garage_stalls, cc.garage_stalls, "garage_stall", "stall")
 
     # attachment: zero lot line (1) vs detached (0). Only a measured rate is

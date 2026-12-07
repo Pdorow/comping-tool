@@ -317,6 +317,23 @@
       h("div", { class: "setcond" }, sel, h("button", { class: "btn", type: "button", onclick: () => save(false) }, locked ? "Change and value again" : "Save and value again"), msg),
       info.remarks ? h("details", { class: "more" }, h("summary", {}, "Listing description"), h("p", {}, info.remarks)) : null);
   }
+  function basementControl(d, c) {
+    const info = (d.ratings || {})[c.comp_id] || {}, src = c.bsmt_source || {}, mine = info.basement_mine;
+    const BASIS = { owner: "your figure", record: "from the records", stated: "stated in the listing", listing: "from the listing description", photos: "from the listing photos", estimate: "an estimate", unknown: "not known" };
+    const text = src.note || (c.bsmt_finished_sf != null ? (Number(c.bsmt_finished_sf) ? `Finished basement ${num(c.bsmt_finished_sf)} sq ft` : "No finished basement") : "Finished basement not known");
+    const inp = h("input", { type: "text", inputmode: "numeric", class: "bsmt-in", placeholder: "sq ft", value: mine != null ? String(Math.round(mine)) : "", "aria-label": "Finished basement, sq ft" });
+    const msg = h("span", { class: "small" });
+    const save = async (clear) => {
+      if (!clear && inp.value.trim() === "") return;
+      try { await api(`/api/deals/${d.slug}/basement`, { comp_id: c.comp_id, sqft: clear ? null : inp.value }); await loadDeal(d.slug); window.scrollTo(0, 0); }
+      catch (e) { msg.textContent = e.message; }
+    };
+    return h("details", { class: "more bsmt" },
+      h("summary", {}, `${text}${src.basis && !src.note ? ` (${BASIS[src.basis] || src.basis})` : ""}. Correct it`),
+      h("div", { class: "setcond" }, h("span", { class: "small" }, "Finished basement"), inp,
+        h("button", { class: "btn", type: "button", onclick: () => save(false) }, "Save and value again"),
+        mine != null ? h("button", { class: "btn plain", type: "button", onclick: () => save(true) }, "Remove mine") : null, msg));
+  }
   function tidy(note) {
     return String(note || "").replace(/\s*\(linear\)/, "")
       .replace(/\b(C[1-6])\s*->\s*(C[1-6])\b/g, (m, a, b) => `${COND[a]} to ${(COND[b] || b).toLowerCase()}`).replace(/(\d+\.\d{3,})/g, (m) => String(Math.round(Number(m) * 100) / 100))
@@ -337,7 +354,7 @@
             (c.lines || []).map((l) => h("tr", {}, h("td", {}, lineName(l.line)), h("td", { class: "amt " + (l.amount >= 0 ? "plus" : "minus") }, signed(l.amount)), h("td", { class: "why" }, tidy(l.note)))),
             h("tr", { class: "total" }, h("td", {}, "Adjusted to this house"), h("td", { class: "amt" }, usd(c.adjusted)), h("td", { class: "why" }, `Counts for ${Math.round((c.weight || 0) * 100)}% of the value`)))),
           (P.weights || {})[c.comp_id] ? h("p", { class: "small" }, P.weights[c.comp_id].text) : null,
-          ratingControl(d, c.comp_id)) : null);
+          ratingControl(d, c.comp_id), basementControl(d, c)) : null);
     }));
   }
   function leftTab(d) {

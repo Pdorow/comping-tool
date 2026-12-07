@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS ratings(
   comp_id TEXT, listing_key TEXT, rating TEXT, prompt_version TEXT, model TEXT,
   rating_status TEXT, reviewer_reason TEXT, created_at TEXT,
   PRIMARY KEY(comp_id, listing_key));
+CREATE TABLE IF NOT EXISTS comp_facts(
+  comp_id TEXT, field TEXT, value TEXT, note TEXT, created_at TEXT,
+  PRIMARY KEY(comp_id, field));
 CREATE TABLE IF NOT EXISTS backtests(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, comp_id TEXT,
   actual_price REAL, predicted_point REAL, low REAL, high REAL, error_pct REAL,
@@ -193,6 +196,28 @@ class Store:
         self._conn.execute("DELETE FROM ratings WHERE comp_id=? AND listing_key=?",
                            (comp_id, listing_key))
         self._conn.commit()
+
+    # owner facts about a comp (e.g. its finished basement) ----------------
+    def set_comp_fact(self, comp_id: str, field: str, value: Any,
+                      note: Optional[str] = None) -> None:
+        self._conn.execute("INSERT OR REPLACE INTO comp_facts VALUES(?,?,?,?,?)",
+                           (comp_id, field, json.dumps(value), note, _now()))
+        self._conn.commit()
+
+    def get_comp_fact(self, comp_id: str, field: str) -> Optional[dict]:
+        r = self._conn.execute("SELECT * FROM comp_facts WHERE comp_id=? AND field=?",
+                               (comp_id, field)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["value"] = json.loads(d["value"])
+        return d
+
+    def clear_comp_fact(self, comp_id: str, field: str) -> bool:
+        cur = self._conn.execute("DELETE FROM comp_facts WHERE comp_id=? AND field=?",
+                                 (comp_id, field))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     # backtests -----------------------------------------------------------
     def save_backtest(self, run_id: str, comp_id: Optional[str],

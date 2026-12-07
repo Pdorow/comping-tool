@@ -33,6 +33,7 @@ from comping.pipeline.rank import attachment_mismatch, rank, score_comp, select_
 from comping.pipeline.rates_gate import PROJECT_ROOT, build_rate_table
 from comping.pipeline.screen import FALLBACK_STATUSES, GLA_BAND, has_source_id, screen
 from comping.compute.grid import _condition_steps
+from comping.pipeline.basement import ESTIMATE_SPREAD, needs_photo_read
 
 MIN_COMPS = 3
 HUMAN_STATUSES = ("human_confirmed", "human_changed")
@@ -282,29 +283,76 @@ def _default_feature_rates(deal: dict, rt, info: dict) -> None:
                 add(line, level * pct / 100.0, f"{pct:g}% of the area price level ${level:,.0f}")
 
 
-# a listing that says the lower level is finished, when the assessor card says
-# 0 finished basement sq ft: the card is likely stale (cards are often
-# inspected decades ago), so 0 is not trusted
-FINISHED_LOWER = re.compile(
-    r"(?<!un)(?<!un-)\bfinished (?:lower(?:[- ]level)?|basement|bsmt|ll)\b"
-    r"|\brec(?:reation)? ?room\b"
-    r"|\b(?:family|living|great|media) room (?:in|on) the (?:lower level|basement)\b"
-    r"|\blower[- ]level (?:family|rec|living|media|bonus) ?room\b"
-    r"|\b(?:lower level|basement|ll) (?:is |was )?(?:fully |partially |nicely |beautifully )?finished\b",
-    re.I)
+BSMT_FACT = "bsmt_finished_sf"
+BSMT_READ_PREFIX = "bsmt:"
 
 
-def stale_basement_cards(comps: list[Comp]) -> list[str]:
-    """Best effort: a comp whose record says 0 finished basement while its
-    listing describes a finished lower level gets an unknown basement (left
-    unadjusted and flagged) instead of 0. Returns the street addresses."""
-    out = []
+def stored_basement_read(store, c: Comp) -> Optional[dict]:
+    """A saved photo read of the comp's lower level: the basement part of its
+    photo rating, or a separate low-cost basement-only read."""
+    from comping.pipeline.basement import photo_read
+    key = listing_key(c)
+    r = store.get_rating(c.comp_id, key)
+    if r and photo_read(r.get("rating")):
+        return r["rating"]
+    b = store.get_rating(c.comp_id, BSMT_READ_PREFIX + key)
+    return b["rating"] if b else None
+
+
+def apply_basements(comps: list[Comp], store, record: dict, *, best_effort: bool) -> dict:
+    """Finished basement figure and source for every comp (comping.pipeline.
+    basement.infer). `record` holds each comp's figure as the records gave it,
+    so this can be applied again after new photo reads. The owner's own figure
+    wins in every mode; the rest is best effort only."""
+    from comping.pipeline.basement import infer
+    out = {}
     for c in comps:
-        ch = c.characteristics
-        if ch is not None and ch.bsmt_finished_sf == 0 and FINISHED_LOWER.search(c.remarks or ""):
-            ch.bsmt_finished_sf = None
-            out.append((c.address or c.comp_id).split(",")[0])
+        if c.characteristics is None or not c.comp_id:
+            continue
+        c.characteristics.bsmt_finished_sf = record.get(c.comp_id)
+        own = store.get_comp_fact(c.comp_id, BSMT_FACT) if hasattr(store, "get_comp_fact") else None
+        sf = None
+        if own:
+            try:
+                sf = float(own["value"])
+            except (TypeError, ValueError):
+                sf = None
+        out[c.comp_id] = infer(c, owner_sf=sf, photos=stored_basement_read(store, c),
+                               best_effort=best_effort)
     return out
+
+
+def read_basements(comps: list[Comp], store, fn) -> dict:
+    """One low-cost photo look at the lower level for each comp given; saved so
+    it is never paid for twice. Returns {"calls", "cost_usd", "failed"}."""
+    from comping.vision.rater import usage_cost
+    calls, cost, failed = 0, 0.0, []
+    for c in comps:
+        try:
+            r = fn(list(c.photo_paths))
+        except Exception as e:      # a failed read leaves the basement unknown
+            failed.append(f"{c.comp_id}: {type(e).__name__}")
+            continue
+        calls += 1
+        if r.get("usage") and r.get("model"):
+            cost += usage_cost(r["model"], r["usage"]) or 0.0
+        store.save_rating(c.comp_id, BSMT_READ_PREFIX + listing_key(c), r,
+                          prompt_version="basement-v1", model=r.get("model"),
+                          rating_status="auto")
+    return {"calls": calls, "cost_usd": round(cost, 4), "failed": failed}
+
+
+def basement_notes(srcs: dict, comps: list[Comp]) -> list[str]:
+    by = {c.comp_id: (c.address or c.comp_id).split(",")[0] for c in comps}
+    groups: dict = {}
+    for cid, s in srcs.items():
+        if s.get("basis") in ("stated", "listing", "photos", "estimate", "owner"):
+            groups.setdefault(s["basis"], []).append(f"{by.get(cid, cid)} ({s['note']})")
+    label = {"owner": "your figure", "stated": "size stated in the listing",
+             "listing": "the listing says there is no finished basement",
+             "photos": "the photos show no finished basement",
+             "estimate": "estimated (less weight, wider range)"}
+    return [f"finished basement, {label[k]}: " + "; ".join(v) for k, v in groups.items()]
 
 
 def assume_conditions(comps: list[Comp]) -> list[str]:
@@ -673,6 +721,23 @@ def _best_effort_grade(g: str, res: dict, rows, used, rt, recon) -> tuple[str, l
     if band:
         recon.range_low = min(recon.range_low, round(recon.point * (1 - band), -3))
         recon.range_high = max(recon.range_high, round(recon.point * (1 + band), -3))
+    # estimated comp basements: what the estimate could be off by, at the
+    # basement rate, weighted, is added to both ends of the range
+    br = rt.get("bsmt_finish")
+    est = [(c, (c.bsmt_source or {})) for c in used
+           if (c.bsmt_source or {}).get("basis") == "estimate"]
+    est = [(c, s) for c, s in est if any(gl.line == "bsmt_finish" for r in rows
+                                         if r.comp_id == c.comp_id for gl in r.lines)]
+    if est and br is not None:
+        unc = sum(w.get(c.comp_id, 0) * ESTIMATE_SPREAD * float(s.get("sf") or 0)
+                  * float(br.value) for c, s in est)
+        res["basement_estimated"] = {c.comp_id: s.get("sf") for c, s in est}
+        res["basement_uncertainty"] = round(unc)
+        if unc >= 500:
+            recon.range_low = round(recon.range_low - unc, -3)
+            recon.range_high = round(recon.range_high + unc, -3)
+        cap("C", f"{len(est)} comp(s) adjusted on an estimated finished basement "
+                 f"(range widened by about ${unc:,.0f})")
     return g, why
 
 
@@ -758,6 +823,8 @@ def _comp_rows(res: dict) -> list[dict]:
             "condition": c.condition, "condition_confidence": c.condition_confidence,
             "rating_status": c.rating_status, "distance_mi": c.distance_mi,
             "concessions_usd": c.concessions_usd,
+            "bsmt_finished_sf": c.characteristics.bsmt_finished_sf,
+            "bsmt_source": c.bsmt_source,
         })
     return out
 
@@ -863,7 +930,8 @@ def _cross_checks(main_point: Optional[float], premise: str, actives: list[dict]
 
 # ------------------------------------------------------------------ run_deal
 
-def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = None) -> dict:
+def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = None,
+             basement_reader: Optional[Callable] = None) -> dict:
     """Run one deal through KB 14.8 gates 1-12. Returns the valuation output
     (KB 14.7 shape plus memo_markdown). Never raises for bad deal content."""
     deal = copy.deepcopy(deal)
@@ -1046,40 +1114,76 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
             continue
         seen.add(c.comp_id)
         comps.append(c)
-    if be:
-        stale = stale_basement_cards(comps)
-        if stale:
-            notes.append(
-                f"{len(stale)} sale(s) show no finished basement on the assessor card but the "
-                "listing describes a finished lower level, so their finished basement is "
-                "treated as unknown and not adjusted: " + ", ".join(stale))
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
+    bsmt_record = {c.comp_id: c.characteristics.bsmt_finished_sf for c in comps
+                   if c.characteristics is not None}
+    bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be)
     fallbacks = apply_condition_fallbacks(comps, deal.get("condition_fallbacks") or {})
     if be:
         assumed = assume_conditions(comps)
         if assumed:
             notes.append(f"{len(assumed)} sale(s) have no condition evidence; taken as typical "
                          f"({ASSUMED_CONDITION}) at half weight")
-    provisional = uses_fallback_ratings(comps, subject, eff,
-                                        ("arv", "as_is") if premise == "arv" else ("as_is",),
-                                        lenient=be)
+
+    # ---- gates 5-9
+    def value_one(p: str) -> tuple[dict, bool]:
+        """One premise. It is PROVISIONAL only when a comp used in that value has
+        a guessed (listing text / assessor) rating: valued as provisional first if
+        such a comp could enter it, then again plainly when none did."""
+        def call(prov: bool) -> dict:
+            if p == "arv":
+                return value_premise("arv", subject, comps, eff, deal, area_sales, trend,
+                                     has_scope=has_scope, interior_seen=interior_seen,
+                                     market_flag=market_flag, provisional=prov)
+            return value_as_is(subject, comps, eff, deal, area_sales, trend,
+                               interior_seen=interior_seen, market_flag=market_flag,
+                               provisional=prov)
+
+        def guessed(res: dict) -> bool:
+            return any(c.rating_status in FALLBACK_STATUSES for c in res.get("used") or [])
+
+        prov = uses_fallback_ratings(comps, subject, eff, (p,), lenient=be)
+        res = call(prov)
+        if prov and not guessed(res):
+            plain_res = call(False)
+            if not guessed(plain_res):
+                return plain_res, False
+        return res, prov
+
+    def value_all():
+        m, pm = value_one(premise)
+        sec, ps = value_one("as_is") if premise == "arv" else (None, False)
+        return m, pm, sec, ps
+
+    main, provisional, secondary, sec_provisional = value_all()
+    # best effort: a used comp whose basement is still unknown (or only estimated
+    # from the description) gets one low-cost photo look, then the value is redone
+    if be:
+        used_now = list(main.get("used") or []) + list((secondary or {}).get("used") or [])
+        need = {c.comp_id: c for c in used_now
+                if needs_photo_read(c, stored_basement_read(store, c))}
+        reader = basement_reader
+        if reader is None and need and rate and _has_api_key():
+            from comping.vision import read_basement as reader
+        if need and reader is not None:
+            got = read_basements(list(need.values()), store, reader)
+            out["basement_reads"] = got
+            notes.append(f"basement photo reads: {got['calls']} new "
+                         f"(about ${got['cost_usd']:.2f})"
+                         + (f"; failed: {', '.join(got['failed'])}" if got["failed"] else ""))
+            bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be)
+            main, provisional, secondary, sec_provisional = value_all()
+        elif need:
+            notes.append(f"{len(need)} used comp(s) have no basement read from photos "
+                         "(photo reading off or no key)")
+    notes.extend(basement_notes(bsmt_src, comps))
+    out["comp_basements"] = bsmt_src
+    if sec_provisional:
+        notes.append("as-is value PROVISIONAL: a comp in it is rated from listing text or "
+                     "the assessor record, not photos")
     for c in comps:
         if has_source_id(c):
             store.save_comp(c)
-
-    # ---- gates 5-9
-    if premise == "arv":
-        main = value_premise("arv", subject, comps, eff, deal, area_sales, trend,
-                             has_scope=has_scope, interior_seen=interior_seen,
-                             market_flag=market_flag, provisional=provisional)
-        secondary = value_as_is(subject, comps, eff, deal, area_sales, trend,
-                                interior_seen=interior_seen, market_flag=market_flag,
-                                provisional=provisional)
-    else:
-        main = value_as_is(subject, comps, eff, deal, area_sales, trend,
-                           interior_seen=interior_seen, market_flag=market_flag,
-                           provisional=provisional)
-        secondary = None
 
     # candidate log (main premise)
     cand_rows = []

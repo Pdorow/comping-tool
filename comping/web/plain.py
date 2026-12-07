@@ -468,6 +468,8 @@ def plain_weight(reason: Optional[str]) -> str:
                             "price not confirmed by a deed" if "summary field" in i else
                             "price not confirmed by a deed" if i.startswith("transaction/deed") else
                             re.sub(r"^unresolved issue:\s*", "", i))
+        elif p.startswith("x0.8 finished basement"):
+            less.append("its finished basement is an estimate")
         elif p.startswith("x0.9"):
             less.append("contract date estimated")
         elif p.startswith("x0.75"):

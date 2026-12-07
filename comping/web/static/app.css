@@ -269,3 +269,7 @@ a.btn { text-decoration: none; display: inline-block; font-size: inherit; }
 .refine-fill { height: 100%; background: var(--blue); transition: width .4s ease; }
 .linkish { background: none; border: 0; padding: 0; color: var(--blue); font: inherit; cursor: pointer; }
 .moved { margin-top: 10px; font-size: 14px; color: var(--text-2); }
+
+.bsmt summary { font-size: 13px; }
+.bsmt .setcond { align-items: center; }
+.bsmt-in { width: 7em; }

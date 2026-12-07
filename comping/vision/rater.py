@@ -24,6 +24,17 @@ MAX_TOKENS = 16000       # room for the model's thinking plus the JSON answer
 QUALITIES = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
 _PROMPT_PATH = Path(__file__).with_name(f"prompt_{PROMPT_VERSION}.md")
 
+BASEMENT_STATUSES = ["finished", "partly_finished", "unfinished", "none", "not_shown"]
+# the lower level as the photos show it; finished_share is the rough share of the
+# footprint that is finished living space (null unless finished or partly finished)
+BASEMENT_SCHEMA = {
+    "type": "object",
+    "properties": {"status": {"enum": BASEMENT_STATUSES},
+                   "finished_share": {"type": ["number", "null"]}},
+    "required": ["status", "finished_share"],
+    "additionalProperties": False,
+}
+
 RATING_SCHEMA = {
     "type": "object",
     "properties": {
@@ -43,6 +54,7 @@ RATING_SCHEMA = {
             "additionalProperties": False,
         },
         "condition_confidence": {"enum": CONDITION_CONFIDENCE},
+        "basement": BASEMENT_SCHEMA,
         "rationale": {"type": "array", "items": {"type": "string"}},
         "data_checks": {
             "type": "array",
@@ -57,7 +69,7 @@ RATING_SCHEMA = {
         },
     },
     "required": ["condition_rating", "finish_tier", "quality_q", "coverage",
-                 "condition_confidence", "rationale", "data_checks"],
+                 "condition_confidence", "basement", "rationale", "data_checks"],
     "additionalProperties": False,
 }
 
@@ -112,6 +124,11 @@ def validate_rating(raw: dict) -> dict:
            "exterior": bool(cov.get("exterior"))}
     out["coverage"] = cov
 
+    if out.get("basement") is not None:
+        out["basement"] = validate_basement(out["basement"])
+    else:
+        out.pop("basement", None)
+
     rationale = out.get("rationale", [])
     if not isinstance(rationale, list) or not all(isinstance(x, str) for x in rationale):
         raise ValueError("rationale must be a list of strings")
@@ -139,6 +156,20 @@ def validate_rating(raw: dict) -> dict:
     return out
 
 
+def validate_basement(raw) -> dict:
+    """{"status", "finished_share"}; the share is kept only for a finished or
+    partly finished lower level and only between 0 and 1."""
+    if not isinstance(raw, dict) or raw.get("status") not in BASEMENT_STATUSES:
+        raise ValueError(f"basement={raw!r} is not a basement read")
+    share = raw.get("finished_share")
+    if isinstance(share, bool) or not isinstance(share, (int, float)):
+        share = None
+    if raw["status"] not in ("finished", "partly_finished") or share is None \
+            or not 0.0 < float(share) <= 1.0:
+        share = None
+    return {"status": raw["status"], "finished_share": None if share is None else float(share)}
+
+
 def _spread(items: list, n: int) -> list:
     if len(items) <= n:
         return list(items)
@@ -146,12 +177,12 @@ def _spread(items: list, n: int) -> list:
     return [items[round(i * step)] for i in range(n)]
 
 
-def _encode_photo(path: str) -> str:
+def _encode_photo(path: str, edge: int = MAX_EDGE) -> str:
     from PIL import Image  # lazy
 
     with Image.open(path) as im:
         im = im.convert("RGB")
-        im.thumbnail((MAX_EDGE, MAX_EDGE))
+        im.thumbnail((edge, edge))
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=85)
     return base64.standard_b64encode(buf.getvalue()).decode("ascii")
@@ -231,6 +262,67 @@ def rate_listing(photo_paths: list[str], remarks: Optional[str] = None, *,
     return rating
 
 
+BASEMENT_EDGE = 512          # small images: enough to tell a finished room from bare walls
+BASEMENT_MAX_TOKENS = 4000
+BASEMENT_PROMPT = """You are looking at all the listing photos of one house, in order, to say only what its basement or lower level is like. Ignore everything else.
+
+status:
+- finished: the lower level is mostly finished living space (drywall or paneling, flooring, ceiling, lighting; a rec room, family room, bedroom or bath down there).
+- partly_finished: some finished rooms and a clearly large unfinished part.
+- unfinished: bare concrete walls or floor, open joists, utility area only.
+- none: the photos make clear there is no basement (slab or crawl space).
+- not_shown: no photo shows a basement or lower level. Use this when unsure; do not guess.
+
+finished_share: for finished or partly_finished, your rough share of the footprint that is finished living space, from 0.1 to 1.0 (a typical finished basement with a mechanical and storage area is about 0.6). Otherwise null.
+
+Return only the JSON object."""
+BASEMENT_ONLY_SCHEMA = {
+    "type": "object",
+    "properties": {"basement": BASEMENT_SCHEMA},
+    "required": ["basement"],
+    "additionalProperties": False,
+}
+
+
+def read_basement(photo_paths: list[str], *, model: Optional[str] = None,
+                  client=None) -> dict:
+    """One low-cost photo look at the lower level only (small images, no
+    condition rating). Returns {"basement": {...}, "model", "n_photos", "usage"}."""
+    model = model or os.environ.get("COMPING_VISION_MODEL") or DEFAULT_MODEL
+    paths = _spread(list(photo_paths or []), MAX_PHOTOS)
+    content: list = []
+    n = 0
+    for p in paths:
+        try:
+            data = _encode_photo(p, BASEMENT_EDGE)
+        except Exception:
+            continue
+        n += 1
+        content.append({"type": "image", "source": {
+            "type": "base64", "media_type": "image/jpeg", "data": data}})
+    if not n:
+        return {"basement": {"status": "not_shown", "finished_share": None},
+                "model": model, "n_photos": 0}
+    content.append({"type": "text", "text": f"{n} photos above. Return only the JSON object."})
+    if client is None:
+        import anthropic  # lazy; reads ANTHROPIC_API_KEY
+        client = anthropic.Anthropic()
+    resp = client.messages.create(
+        model=model, max_tokens=BASEMENT_MAX_TOKENS, system=BASEMENT_PROMPT,
+        output_config={"format": {"type": "json_schema", "schema": BASEMENT_ONLY_SCHEMA}},
+        messages=[{"role": "user", "content": content}])
+    if getattr(resp, "stop_reason", None) in ("refusal", "max_tokens"):
+        raise ValueError(f"basement read stopped ({resp.stop_reason})")
+    text = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+    out = {"basement": validate_basement(_extract_json(text).get("basement")),
+           "model": model, "n_photos": n, "kind": "basement_only"}
+    usage = _usage(resp)
+    if usage:
+        out["usage"] = usage
+        _log_usage(model, n, usage, kind="basement")
+    return out
+
+
 # $ per million tokens (input, output); unknown models are logged without a cost
 PRICES = {"claude-sonnet-5-5": (2.0, 10.0)}
 
@@ -253,7 +345,7 @@ def usage_cost(model: str, usage: dict) -> Optional[float]:
                  + usage["output_tokens"] / 1e6 * price[1], 4)
 
 
-def _log_usage(model: str, n_photos: int, usage: dict) -> None:
+def _log_usage(model: str, n_photos: int, usage: dict, kind: str = "rating") -> None:
     """Append one line per rating call to <data dir>/photo-usage.jsonl (token
     counts and estimated cost only; never the key or the photos)."""
     import time
@@ -261,7 +353,7 @@ def _log_usage(model: str, n_photos: int, usage: dict) -> None:
     try:
         d = Path(os.environ.get("COMPING_DATA_DIR", "data"))
         d.mkdir(parents=True, exist_ok=True)
-        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model,
+        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model, "kind": kind,
                "n_photos": n_photos, **usage, "cost_usd": usage_cost(model, usage)}
         with open(d / "photo-usage.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")

@@ -34,6 +34,9 @@ Condition confidence
 - none: no usable evidence.
 If you cannot rate at all, set condition_rating to null.
 
+Basement
+Say what the photos show of the basement or lower level: status "finished" (mostly finished living space: walls, flooring, ceiling, lighting; a rec room, family room, bedroom or bath), "partly_finished" (some finished rooms and a clearly large unfinished part), "unfinished" (bare concrete, open joists, utility area only), "none" (clearly no basement: slab or crawl space), or "not_shown" (no photo shows it; use this when unsure). For finished or partly finished, finished_share is your rough share of the footprint that is finished living space (0.1 to 1.0; a typical finished basement with a mechanical and storage area is about 0.6); otherwise null.
+
 Data checks
 Known record facts may be supplied by the caller. In data_checks, list every visible fact that conflicts with a record or with the listing remarks, for example a finished basement in the photos where the record shows none, a carport where the record shows a garage, or fewer bedrooms than recorded. Each item: {"field": "<record field>", "record": <record value>, "photos_show": "<what is visible>"}. Report conflicts only; do not silently correct anything, and use an empty list when there are none.
 
@@ -45,6 +48,7 @@ Return only a single JSON object, with no prose and no markdown fences, in exact
   "quality_q": "Q1" | "Q2" | "Q3" | "Q4" | "Q5" | "Q6" | null,
   "coverage": {"kitchen": bool, "baths_shown": int, "living": bool, "basement": bool, "exterior": bool},
   "condition_confidence": "photos" | "inferred_strong" | "inferred_weak" | "none",
+  "basement": {"status": "finished" | "partly_finished" | "unfinished" | "none" | "not_shown", "finished_share": number | null},
   "rationale": ["short factual reasons, each tied to something visible"],
   "data_checks": [{"field": "...", "record": ..., "photos_show": "..."}]
 }

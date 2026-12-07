@@ -178,6 +178,7 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
                              f"say {yoy:+.2f}%/mo; the smaller one is used")
                 res["rate_pct_per_month"] = rate = yoy if abs(yoy) < abs(rate) else rate
                 res["weak"] = True
+    res["raw_rate_pct_per_month"] = rate
     if abs(rate) > MAX_TREND_PCT_PER_MONTH:
         notes.append(f"trend {rate:+.2f}%/mo is beyond what a housing market sustains; held to "
                      f"{MAX_TREND_PCT_PER_MONTH:g}%/mo")
@@ -192,6 +193,21 @@ def time_trend(sales: list[dict], effective_date: date, *, window_months: float 
 
 
 MAX_TREND_PCT_PER_MONTH = 1.0     # about 12.7% a year
+TREND_PRIOR_SD = 0.4              # %/month: most markets move within about 5% a year
+
+
+def steady_trend(trend: dict) -> Optional[float]:
+    """The measured trend pulled toward flat in proportion to how loosely it is
+    measured: rate * prior_var / (prior_var + se^2). A tight estimate keeps
+    nearly its full value; a loose one counts for little. Unlike an on/off
+    significance test, a few extra sales move the result a little, not from
+    nothing to everything. None when the trend cannot be used."""
+    rate, se = trend.get("raw_rate_pct_per_month", trend.get("rate_pct_per_month")), trend.get("std_err")
+    if not trend.get("usable") or rate is None or not se or not math.isfinite(se):
+        return None
+    k = TREND_PRIOR_SD ** 2 / (TREND_PRIOR_SD ** 2 + float(se) ** 2)
+    out = float(rate) * k
+    return math.copysign(min(abs(out), MAX_TREND_PCT_PER_MONTH), out)
 
 
 # ------------------------------------------------------------ GLA rate

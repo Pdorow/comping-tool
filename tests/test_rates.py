@@ -418,3 +418,13 @@ def test_a_few_sales_without_year_built_do_not_switch_the_controls_off():
         s.pop("year_built", None)
     t2 = time_trend(sales, eff)
     assert "year built" not in t2["method"] and t2["n"] == len(sales)
+
+
+def test_steady_trend_moves_gradually_with_certainty():
+    from comping.compute.rates import steady_trend
+    base = {"usable": True, "raw_rate_pct_per_month": 1.25}
+    loose = steady_trend({**base, "std_err": 0.5})
+    tight = steady_trend({**base, "std_err": 0.1})
+    assert 0.4 < loose < 0.6 and 0.95 <= tight <= 1.0          # tight is held at the cap
+    assert steady_trend({**base, "std_err": 0.49}) == pytest.approx(loose, abs=0.02)
+    assert steady_trend({"usable": False, "raw_rate_pct_per_month": 1.0, "std_err": 0.1}) is None

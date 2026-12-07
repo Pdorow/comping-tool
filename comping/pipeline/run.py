@@ -210,7 +210,28 @@ def _rates(deal: dict, eff: date, **kw):
                                      basis="built-in typical step (not measured in this market)"))
                 steps[line] = "default"
         _default_feature_rates(deal, rt, info)
+        _steady_time_rate(rt, info)
     return rt, info
+
+
+def _steady_time_rate(rt, info: dict) -> None:
+    """Best effort: replace the on/off time rate with the measured trend
+    shrunk toward flat by its own uncertainty (compute.rates.steady_trend)."""
+    from comping.compute.rates import steady_trend
+    tinfo = info.get("time") or {}
+    tt = tinfo.get("trend")
+    cur = rt.get("time")
+    if not isinstance(tt, dict) or cur is None or cur.source != "derived":
+        return
+    v = steady_trend(tt)
+    if v is None:
+        return
+    raw, se = tt.get("raw_rate_pct_per_month", tt.get("rate_pct_per_month")), tt.get("std_err")
+    cur.value = round(v, 4)
+    cur.basis = (f"area trend {raw:+.2f}%/mo measured to within about {se:.2f}; counted as "
+                 f"{v:+.2f}%/mo after allowing for that uncertainty (n={tt.get('n')})")
+    tinfo["method"] = "trend weighted by how well it is measured"
+    tinfo["steady_rate"] = v
 
 
 # Typical worth of a feature when this market's own sales cannot measure it

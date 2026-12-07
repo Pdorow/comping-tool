@@ -227,3 +227,19 @@ def test_owner_rating_given_before_photos_survives_a_new_listing_key(store):
     assert store.get_rating(owner["comp_id"], "L-999") is None
     with_photos = [c for c in deal["candidates"] if c.get("photo_paths") and c.get("source_ids")]
     assert rater.calls == len(with_photos) - (1 if owner.get("photo_paths") else 0)
+
+
+def test_long_photo_download_logs_progress(tmp_path, monkeypatch):
+    from comping.propstream import runner
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 200
+
+    class Req:
+        def get(self, url, timeout=0):
+            return types.SimpleNamespace(ok=True, status=200, body=lambda: jpeg)
+
+    logs = []
+    monkeypatch.setattr(runner, "PHOTO_PAUSE_S", (0, 0))
+    plan = [{"url": f"u{i}", "dest": f"c/{i}.jpg"} for i in range(60)]
+    runner._download(Req(), plan, tmp_path, types.SimpleNamespace(log=logs.append))
+    assert [m for m in logs if "done" in m] == ["photos: 25 of 60 done", "photos: 50 of 60 done"]
+    assert logs[-1] == "photos: 60 saved, 0 not saved"

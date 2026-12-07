@@ -176,6 +176,19 @@ class Store:
         d["rating"] = json.loads(d["rating"])
         return d
 
+    def get_human_rating(self, comp_id: str) -> Optional[dict]:
+        """The latest person-reviewed rating of a comp under any listing key: a
+        rating given before photos arrived (key "default") still holds after."""
+        r = self._conn.execute(
+            "SELECT * FROM ratings WHERE comp_id=? AND rating_status IN "
+            "('human_confirmed','human_changed') ORDER BY created_at DESC LIMIT 1",
+            (comp_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["rating"] = json.loads(d["rating"])
+        return d
+
     def delete_rating(self, comp_id: str, listing_key: str) -> None:
         self._conn.execute("DELETE FROM ratings WHERE comp_id=? AND listing_key=?",
                            (comp_id, listing_key))

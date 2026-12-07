@@ -125,6 +125,10 @@ def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
             continue
         key = listing_key(c)
         stored = store.get_rating(c.comp_id, key)
+        if not (stored and stored.get("rating_status") in HUMAN_STATUSES):
+            human = getattr(store, "get_human_rating", lambda _id: None)(c.comp_id)
+            if human:
+                stored = human
         if stored and stored.get("rating_status") in HUMAN_STATUSES:
             _apply_rating(c, stored)
             notes.append(f"{c.comp_id}: human-reviewed rating applied ({stored['rating_status']})")

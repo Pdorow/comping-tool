@@ -415,6 +415,27 @@ def _classify(txn: Optional[dict], detail: dict) -> tuple[str, Optional[str], li
 AFTER_SALE_GRACE_DAYS = 21
 
 
+LISTING_SALE_MATCH_DAYS = 90
+
+
+def _listing_image_set(detail: Optional[dict], sale_date: date) -> list:
+    """The searched property's own detail carries its MLS listing photos as
+    `imageUrls` (no viewer imageSets). Use them as one set, dated by that
+    listing's list date, only when that listing's sale is this sale."""
+    d = detail or {}
+    raw = d.get("imageUrls")
+    urls = [u.strip() for u in (raw.split(",") if isinstance(raw, str) else raw or [])
+            if isinstance(u, str) and u.strip() and "photo_coming_soon" not in u]
+    if not urls:
+        return []
+    ml = d.get("mlsListing") if isinstance(d.get("mlsListing"), dict) else {}
+    sold = to_date(d.get("mlsLastSaleDate") or ml.get("lastSaleDate"))
+    listed = to_date(ml.get("lastSaleListingDate") or d.get("mlsListingDate"))
+    if sold is None or listed is None or abs((sold - sale_date).days) > LISTING_SALE_MATCH_DAYS:
+        return []
+    return [{"date": listed.isoformat(), "images": [{"url": u} for u in urls]}]
+
+
 def select_image_set(detail: Optional[dict], sale_date: Optional[date],
                      max_months_before: int = 12) -> tuple[Optional[dict], str]:
     """(set, note). A set qualifies when dated on or before the sale date (or at
@@ -424,6 +445,8 @@ def select_image_set(detail: Optional[dict], sale_date: Optional[date],
     sets = (detail or {}).get("imageSets") or []
     if sale_date is None:
         return None, "no sale date; image sets cannot be matched to a sale"
+    if not sets:
+        sets = _listing_image_set(detail, sale_date)
     if not sets:
         return None, "no dated image sets in detail (primaryImagePath has no date)"
     floor = _months_before(sale_date, max_months_before)

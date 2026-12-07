@@ -1,7 +1,7 @@
 import copy
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -353,3 +353,18 @@ def test_image_set_dated_just_after_the_sale_counts():
     # a set before the sale still wins over one just after it
     both = {"imageSets": sets(-30)["imageSets"] + sets(5)["imageSets"]}
     assert pick_image_set(both, sale)["date"] == sale - timedelta(days=30)
+
+
+def test_searched_property_listing_photos_count_for_their_own_sale():
+    ms = lambda d: int(datetime(d.year, d.month, d.day, 12).timestamp() * 1000)
+    det = {"imageUrls": "https://images.example/1,https://images.example/2",
+           "mlsLastSaleDate": ms(date(2025, 7, 30)),
+           "mlsListing": {"lastSaleListingDate": ms(date(2025, 6, 4)),
+                          "imageUrls": "https://images.listing.propstream.com/photo_coming_soon.jpg"}}
+    s = pick_image_set(det, date(2025, 7, 21))
+    assert s and s["date"] == date(2025, 6, 4) and len(s["urls"]) == 2
+    # the listing belongs to another sale: not used
+    assert pick_image_set(det, date(2023, 1, 5)) is None
+    # only the placeholder: nothing
+    assert pick_image_set({**det, "imageUrls": "https://images.listing.propstream.com/photo_coming_soon.jpg"},
+                          date(2025, 7, 21)) is None

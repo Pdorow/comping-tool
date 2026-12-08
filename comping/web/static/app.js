@@ -195,7 +195,7 @@
     return null;
   }
   function needsCard(d) {
-    const needs = d.needs;
+    let needs = d.needs;
     if (needs.length === 1 && (needs[0].kind === "pull" || needs[0].kind === "run")) {
       const pull = needs[0].kind === "pull";
       return h("section", { class: "card needs" }, h("h2", {}, pull ? "Ready to pull the sales" : "Ready to value"),
@@ -203,6 +203,8 @@
         h("div", { class: "go" }, h("button", { class: "btn primary large", type: "button", disabled: S.busy, onclick: () => rerun(d, {}) }, pull ? "Pull sales and value it" : "Value this house"),
           S.error ? h("span", { class: "err", role: "alert" }, S.error) : null));
     }
+    const wider = needs.some((n) => n.kind === "wider");
+    needs = needs.filter((n) => n.kind !== "wider");
     const asks = needs.filter((n) => n.kind !== "text").length;
     const groups = [["About this house", needs.filter((n) => n.kind !== "rate" && n.kind !== "text")],
       ["About nearby sales. It needs 3 whose condition at sale is known.", needs.filter((n) => n.kind === "rate")],
@@ -215,7 +217,11 @@
         h("ul", { class: "asks" }, items.map(askRow))] : null),
       asks ? h("div", { class: "go" },
         h("button", { class: "btn primary large", id: "update-btn", type: "button", disabled: S.busy || !Object.keys(S.answers).length, onclick: submitAnswers }, "Update value"),
-        S.error ? h("span", { class: "err", role: "alert" }, S.error) : null) : null);
+        S.error ? h("span", { class: "err", role: "alert" }, S.error) : null) : null,
+      wider ? h("div", { class: "go wider" },
+        h("p", { class: "hint" }, "A PropStream window opens. Sign in there and leave it open; the tool searches farther out and further back, then values the house again."),
+        h("button", { class: asks ? "btn" : "btn primary large", type: "button", disabled: S.busy, onclick: () => rerun(d, { fresh_capture: true }) }, "Search wider on PropStream"),
+        !asks && S.error ? h("span", { class: "err", role: "alert" }, S.error) : null) : null);
   }
   function submitAnswers() {
     const facts = {}, ratings = [];

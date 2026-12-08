@@ -626,6 +626,50 @@ def dedupe_rows(rows: list[dict]) -> list[dict]:
     return out
 
 
+def reserve_candidates(capture: dict, subject_property_id: str, subject: Subject,
+                       attachment: Optional[str], assessor: Optional[dict] = None,
+                       exclude: Optional[set] = None, town: Optional[str] = None) -> list[Comp]:
+    """Sales of the subject's own kind from the saved pulls whose photo viewer
+    was not opened: the run's reserve when too few candidates qualify (best
+    effort widens into them by age, size and distance). Same kind only: a
+    detached subject gets detached sales, a twin home twin homes, a condo
+    condos; never another kind. Other towns are left out (no location
+    adjustment). Facts from the row and the assessor; no listing text or photos."""
+    details = _details(capture)
+    assessor = assessor or {}
+    exclude = exclude or set()
+    kind = subject_kind(attachment)
+    best: dict[str, dict] = {}
+    for r in dedupe_rows(_all_rows(capture)):
+        pid = _pid(r, None)
+        if pid is None or pid == str(subject_property_id) or pid in details:
+            continue
+        if pid not in best or (_row_date(r) or date.min) > (_row_date(best[pid]) or date.min):
+            best[pid] = r
+    out = []
+    for pid, r in best.items():
+        arec = assessor.get(pid) or {}
+        found = arec if arec.get("found") else None
+        if is_same_kind(r, None, kind, found) is not True:
+            continue
+        if kind != "condo" and found and (arec.get("units") or 0) > 1:
+            continue
+        c = comp_from(r, None, subject, assessor=assessor.get(pid))
+        if c is None or c.comp_id in exclude:
+            continue
+        if kind != "condo" and c.characteristics.attachment != attachment:
+            continue
+        a = r.get("address") if isinstance(r.get("address"), dict) else {}
+        if not _same_town(_first(a.get("cityName"), r.get("cityName")), town):
+            continue
+        c.from_reserve = True
+        c.verification_log.append("reserve sale from the saved area pull: photo viewer not "
+                                  "opened, no listing text or photos captured")
+        out.append(c)
+    out.sort(key=lambda c: (c.distance_mi if c.distance_mi is not None else 99, c.comp_id))
+    return out
+
+
 def _all_rows(capture: dict, tag_window: bool = False) -> list[dict]:
     """Every comparables row of every pull. With tag_window, each row (a copy)
     carries "_pull_window": (saleDateMin, saleDateMax) of the search it came from."""
@@ -1073,7 +1117,14 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
             c.setdefault("verification_log", []).append(
                 f"different town ({parts[1]}; subject in {town}): no supported location "
                 "adjustment")
-    deal["condition_fallbacks"] = condition_fallbacks(capture, deal["candidates"], assessor)
+    have = {c["comp_id"] for c in deal["candidates"]}
+    reserve = [c.to_dict() for c in reserve_candidates(
+        capture, sid, subject, (subj.get("characteristics") or {}).get("attachment"),
+        assessor, have, town)]
+    if reserve:
+        deal["reserve_candidates"] = reserve
+    deal["condition_fallbacks"] = condition_fallbacks(capture, deal["candidates"] + reserve,
+                                                      assessor)
     if diffs:
         deal["subject_record_differences"] = diffs
     if srec and srec.get("found", True):

@@ -203,7 +203,8 @@ def test_needs_ask_for_ratings_and_offer_the_supported_condition():
     rate = [n for n in needs if n["kind"] == "rate"]
     assert [n["comp_id"] for n in rate] == ["c1", "c2", "c3", "c4"]      # c0 is already the owner's
     assert rate[0]["guess"] == "C4" and rate[0]["address"] == "1 Oak St"
-    assert needs[-1]["kind"] == "text" and "1 more" in needs[-1]["text"]
+    assert needs[-1]["kind"] == "wider"
+    assert needs[-2]["kind"] == "text" and "1 more" in needs[-2]["text"]
     assert not any(n.get("raw") for n in needs)       # the R1 line is covered by the questions
 
 
@@ -298,7 +299,8 @@ def test_no_usable_comps_is_explained_by_counts():
         "comps <= 12 months); widen the search or review the support-only list"]}
     needs = build_needs(out, {"subject": {"condition": "C4"}}, {}, has_capture=True,
                         premise="as_is")
-    assert len(needs) == 1 and needs[0]["kind"] == "text" and "raw" not in needs[0]
+    assert len(needs) == 2 and needs[0]["kind"] == "text" and "raw" not in needs[0]
+    assert needs[1] == {"kind": "wider"}          # one button: search wider on PropStream
     t = needs[0]["text"]
     assert t.startswith("None of the 12 nearby sales it found could be used as a comp: "
                         "11 have no finished-basement size on record, 7 are too different in size "

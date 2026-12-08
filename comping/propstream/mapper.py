@@ -562,6 +562,9 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
     sub = _first(detail.get("subdivision"), row.get("subdivision"))
     same = bool(subject and subject.subdivision and sub
                 and str(sub).strip().lower() == str(subject.subdivision).strip().lower())
+    bldg = bool(subject and subject.characteristics.attachment == "condo" and same_building(
+        _address(detail) or _address(row), _first(detail.get("apn"), row.get("apn")),
+        subject.address, subject.parcel_id))
     return Comp(
         comp_id=f"ps{pid}-{closing.isoformat()}",
         source_ids={"propstream_id": pid,
@@ -576,6 +579,7 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
         characteristics=ch,
         distance_mi=haversine_mi(subject.lat, subject.lon, lat, lon) if subject else None,
         same_subdivision=same,
+        same_building=bldg,
         deed_type=deed_type,
         multi_parcel=bool(_first(detail.get("multiParcel"), row.get("multiParcel"))),
         remarks=_scrub_text(detail.get("details")),
@@ -670,13 +674,88 @@ def is_single_family(row: Optional[dict], detail: Optional[dict] = None) -> Opti
     return None
 
 
+def is_condo(row: Optional[dict], detail: Optional[dict] = None,
+             assessor: Optional[dict] = None) -> bool:
+    """A condominium unit (PropStream land use, condo subdivision, assessor
+    style, a unit in a condo plat). Commercial, land and the like never are."""
+    row, detail = row or {}, detail or {}
+    use = str(_first(row.get("landUse"), detail.get("landUse")) or "")
+    if use and NON_SFR.search(use) and not re.search(r"condo", use, re.I):
+        return False
+    code = str(_first(detail.get("propertyTypeCode"), row.get("propertyTypeCode")) or "")
+    if not use and code.upper() == "CONDO":
+        return True
+    return classify_attachment(row, detail, assessor)[0] == "condo"
+
+
+def subject_kind(attachment: Optional[str]) -> str:
+    """'condo' for a condo subject, else 'house' (detached or twin home)."""
+    return "condo" if attachment == "condo" else "house"
+
+
+def is_same_kind(row: Optional[dict], detail: Optional[dict], kind: str,
+                 assessor: Optional[dict] = None) -> Optional[bool]:
+    """Whether a sale is the subject's kind of property. Houses and twin homes:
+    single-family by land use (unchanged; None when unknown). Condos: a condo."""
+    if kind == "condo":
+        return is_condo(row, detail, assessor)
+    return is_single_family(row, detail)
+
+
+def kind_reason(row: Optional[dict], detail: Optional[dict], kind: str) -> str:
+    use = _first((row or {}).get("landUse"), (detail or {}).get("landUse")) or "?"
+    return f"not a condo ({use})" if kind == "condo" else f"not single-family ({use})"
+
+
+_DIRS = {"n", "s", "e", "w", "north", "south", "east", "west", "ne", "nw", "se", "sw"}
+_SUFFIX = {"rd": "road", "road": "road", "st": "street", "street": "street", "ave": "avenue",
+           "av": "avenue", "avenue": "avenue", "dr": "drive", "drive": "drive", "ln": "lane",
+           "lane": "lane", "ct": "court", "court": "court", "cir": "circle", "circle": "circle",
+           "blvd": "boulevard", "boulevard": "boulevard", "pl": "place", "place": "place",
+           "ter": "terrace", "terrace": "terrace", "way": "way", "trl": "trail", "trail": "trail",
+           "pkwy": "parkway", "parkway": "parkway", "hwy": "highway", "mnr": "manor",
+           "manor": "manor"}
+
+
+def building_key(address: Optional[str]) -> Optional[str]:
+    """'210 E Remer Rd #205, Elkhorn' -> '210 remer road': street number and name
+    without unit, directionals or suffix spelling, so units of one building match
+    (also '210 E REMER RD 205', the assessor's way of writing the unit)."""
+    street = str(address or "").split(",")[0].lower()
+    street = re.sub(r"\s*(?:#|\bunit\b|\bapt\b|\bste\b|\bsuite\b)\s*\S+$", "", street)
+    toks = re.findall(r"[a-z0-9]+", street)
+    if len(toks) >= 3 and toks[-1].isdigit() and toks[-2] in _SUFFIX:
+        toks = toks[:-1]
+    if len(toks) < 2 or not toks[0].isdigit():
+        return None
+    num, rest = toks[0], [t for t in toks[1:] if t not in _DIRS]
+    rest = [_SUFFIX.get(t, t) for t in rest]
+    return " ".join([num] + rest) if rest else None
+
+
+def plat_key(parcel: Optional[str]) -> Optional[str]:
+    """Condo plat prefix of a parcel number ('YJCV1 00205' -> 'yjcv1')."""
+    p = str(parcel or "").strip().lower()
+    m = re.match(r"^([a-z]+\d*)\s+\d+$", p)
+    return m.group(1) if m else None
+
+
+def same_building(address: Optional[str], parcel: Optional[str],
+                  s_address: Optional[str], s_parcel: Optional[str]) -> bool:
+    a, b = building_key(address), building_key(s_address)
+    if a and b and a == b:
+        return True
+    pa, pb = plat_key(parcel), plat_key(s_parcel)
+    return bool(pa and pb and pa == pb)
+
+
 def _in_window(d: date, win: Optional[tuple]) -> bool:
     lo, hi = win
     return (lo is None or d >= lo) and (hi is None or d <= hi)
 
 
 def area_sales_split(rows: list[dict], details: Optional[dict] = None,
-                     assessor: Optional[dict] = None) -> tuple[list, list]:
+                     assessor: Optional[dict] = None, kind: str = "house") -> tuple[list, list]:
     """(area_sales, rejected) from sold rows (any radius). Same price rules as
     comp_from. Left out, each with a reason in `rejected`: no honest price,
     not single-family (condo, commercial, land ... by landUse), non-arms-length
@@ -714,9 +793,11 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
         arec = assessor.get(pid) or {}
         if arec.get("found") and arec.get("units") is not None:
             units = float(arec["units"])          # the assessor's unit count wins
-        sfr = is_single_family(r, details.get(pid))
+        sfr = is_same_kind(r, details.get(pid), kind, arec or None)
+        if kind == "condo":
+            units = None                  # a condo row counts the units of its building
         if sfr is False:
-            reject(pid, c.closing_date, f"not single-family ({r.get('landUse') or '?'})")
+            reject(pid, c.closing_date, kind_reason(r, details.get(pid), kind))
         elif c.sale_type != "arms_length":
             why = ("assessor: Invalid sale" if any("assessor marks this sale Invalid" in x
                                                    for x in c.verification_log) else c.sale_type)
@@ -785,13 +866,15 @@ def _candidates(capture: dict, subject_property_id: str, subject: Subject,
                 rejected.append({"comp_id": f"ps{pid}", "address": _address(det) or None,
                                  "reason": "no honest price or sale date"})
             continue
-        if is_single_family(row, det) is False and not c.characteristics.condo_twin:
-            if rejected is not None:
-                rejected.append({"comp_id": c.comp_id, "address": c.address or None, "reason":
-                                 f"not single-family ({_first(det.get('landUse'), (row or {}).get('landUse'))})"})
-            continue
         arec = (assessor or {}).get(pid) or {}
-        if arec.get("found") and (arec.get("units") or 0) > 1:
+        kind = subject_kind(subject.characteristics.attachment if subject else None)
+        same = is_same_kind(row, det, kind, arec if arec.get("found") else None)
+        if same is False and not (kind == "house" and c.characteristics.condo_twin):
+            if rejected is not None:
+                rejected.append({"comp_id": c.comp_id, "address": c.address or None,
+                                 "reason": kind_reason(row, det, kind)})
+            continue
+        if kind != "condo" and arec.get("found") and (arec.get("units") or 0) > 1:
             if rejected is not None:
                 rejected.append({"comp_id": c.comp_id, "address": c.address or None, "reason":
                                  f"assessor record: {arec['units']} dwelling units "
@@ -812,9 +895,9 @@ def _row_candidates(capture: dict, subject_property_id: str, subject: Subject,
     """Candidates built from sold rows whose detail was not captured (the photo
     viewer was not opened), only when the subject's attachment type is rare
     (zero lot line): every same-type sale, and every condo-platted twin home
-    (support only). Facts come from the row and the assessor; there is no
+    (support only); for a condo subject, every condo sale. Facts come from the row and the assessor; there is no
     listing text and no photos, so condition is the assessor prior at best."""
-    if attachment != "zero_lot_line":
+    if attachment not in ("zero_lot_line", "condo"):
         return []
     details = _details(capture)
     assessor = assessor or {}
@@ -828,13 +911,15 @@ def _row_candidates(capture: dict, subject_property_id: str, subject: Subject,
     out = []
     for pid, r in best.items():
         arec = assessor.get(pid) or {}
-        if arec.get("found") and (arec.get("units") or 0) > 1:
+        if attachment != "condo" and arec.get("found") and (arec.get("units") or 0) > 1:
+            continue
+        if attachment == "condo" and not is_condo(r, None, arec if arec.get("found") else None):
             continue
         c = comp_from(r, None, subject, assessor=assessor.get(pid))
         if c is None:
             continue
         ch = c.characteristics
-        if ch.attachment == attachment or ch.condo_twin:
+        if attachment == "condo" or ch.attachment == attachment or ch.condo_twin:
             c.verification_log.append("candidate built from the sold row: photo viewer not "
                                       "opened, no listing text or photos captured")
             out.append(c)
@@ -954,9 +1039,10 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     cand_rej: list = []
     town = ((details[sid].get("address") or {}).get("cityName")
             if isinstance(details[sid].get("address"), dict) else None)
+    kind = subject_kind(att)
     area, area_rej = area_sales_split(
         [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details,
-        assessor)
+        assessor, kind)
     deal: dict = {
         "subject": subj, "purpose": purpose, "premise": premise,
         "effective_date": eff.isoformat(),
@@ -969,6 +1055,9 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         "interior_seen": False,
     }
     deal["subject_fact_sources"] = fact_sources
+    est = _num(details[sid].get("estimatedValue"))
+    if est:
+        deal["subject_estimate"] = {"value": est, "source": "PropStream estimated value"}
     other = [a for a in area if not _same_town(a.get("town"), town)]
     if other:       # a wider pull (other towns): used only for the attachment study
         deal["attachment_sales"] = other

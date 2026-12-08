@@ -70,6 +70,11 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
     capture = mapper.strip_pii(capture)
     details = mapper._details(capture)
     out, seen = [], set()
+    sdet = details.get(str(subject_id)) or {}
+    skind = mapper.subject_kind(mapper.classify_attachment(None, sdet, None)[0]) if sdet else "house"
+    s_addr = (sdet.get("address") or {}).get("streetAddress") if isinstance(
+        sdet.get("address"), dict) else None
+    s_sub = str(sdet.get("subdivision") or "").strip().lower()
 
     kind = "subject"
 
@@ -78,7 +83,7 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
         if pid in seen:
             return
         row, det = row or {}, det or {}
-        if pid != str(subject_id) and mapper.is_single_family(row or None, det or None) is False:
+        if pid != str(subject_id) and mapper.is_same_kind(row or None, det or None, skind) is False:
             return
         parcel = mapper._first(det.get("apn"), row.get("apn"))
         addr = det.get("address") if isinstance(det.get("address"), dict) else {}
@@ -93,8 +98,14 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
             has.add("gla_sf")
         if mapper._num(mapper._first(det.get("yearBuilt"), row.get("yearBuilt"))):
             has.add("year_built")
+        k = kind
+        if k == "area" and skind == "condo" and (
+                mapper.same_building(street, parcel, s_addr, sdet.get("apn"))
+                or (s_sub and str(mapper._first(det.get("subdivision"), row.get("subdivision"))
+                                  or "").strip().lower() == s_sub)):
+            k = "candidate"         # a condo in the subject's building or complex: a comp
         out.append({"pid": pid, "parcel": parcel, "address": street or "", "city": city or "",
-                    "kind": kind, "propstream_has": has})
+                    "kind": k, "propstream_has": has})
 
     rows = mapper.dedupe_rows(mapper._all_rows(capture))
     by_pid = {mapper._pid(r, None): r for r in rows}

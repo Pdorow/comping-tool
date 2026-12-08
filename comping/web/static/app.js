@@ -133,6 +133,7 @@
       h("p", { class: "label" }, mb.label, out.premise === "arv" && COND[tc] ? `, finished as "${COND[tc]}"` : null),
       h("p", { class: "value" }, usd(b.point)),
       h("p", { class: "range" }, "Likely between ", h("strong", {}, usd(b.low)), " and ", h("strong", {}, usd(b.high))),
+      (out.sanity || []).filter((c) => c.failed).map((c) => h("p", { class: "sanity" }, `${c.text}. Check this value before relying on it.`)),
       h("div", { class: "chips" },
         h("span", { class: "chip " + conf[1], title: why.map((w) => w.text).join(" ") }, conf[0]),
         h("span", { class: "chip info" }, `${b.n_comps} comp${b.n_comps === 1 ? "" : "s"}`),

@@ -2,7 +2,7 @@
 
 The score is additive and every part is reported, so a reviewer can see why a
 comp ranked where it did:
-- same subdivision: +2
+- same subdivision: +2; a unit in the subject's own condo building: +3 more
 - condition vs the premise's valued condition: same +3, one step +1, else -1
 - each differing feature (GLA beyond 5%, full baths, half baths, finished
   basement sf, garage stalls): -1
@@ -25,9 +25,12 @@ KNOWN_ATTACHMENT = ("detached", "zero_lot_line")
 
 
 def attachment_mismatch(comp: Comp, subject: Subject, premise: str) -> bool:
-    """True when both attachment types are known (detached / zero lot line) and differ."""
+    """True when both attachment types are known (detached / zero lot line) and
+    differ, or one side is a condo and the other is not."""
     sa = subject.valued_characteristics(premise).attachment
     ca = comp.characteristics.attachment
+    if (sa == "condo") != (ca == "condo") and sa and ca:
+        return True                       # condo against a house: never the same kind
     return sa in KNOWN_ATTACHMENT and ca in KNOWN_ATTACHMENT and sa != ca
 
 
@@ -35,6 +38,8 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
                effective_date: date, unadjusted: frozenset = frozenset()) -> tuple[float, dict]:
     parts: dict[str, float] = {}
     parts["same_subdivision"] = 2.0 if comp.same_subdivision else 0.0
+    if getattr(comp, "same_building", False):
+        parts["same_building"] = 3.0      # a unit in the subject's own condo building
 
     sc = subject.valued_condition(premise)
     if comp.condition in CONDITIONS and sc in CONDITIONS:

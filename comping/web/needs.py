@@ -74,7 +74,8 @@ def build_needs(out: Optional[dict], deal: dict, ratings: dict, *, has_capture: 
                 premise: str) -> list[dict]:
     """Ordered list of {kind, ...}. Kinds: pull (no sales yet), fact (a number
     about this house), condition_now, scope (after-repair plan), rate (a sale's
-    condition), lower_target (value at the condition the comps support), text."""
+    condition), lower_target (value at the condition the comps support), wider (too few
+    sales even after widening into the saved ones: offer a wider PropStream search), text."""
     if not has_capture:
         return [{"kind": "pull"}]
     if out is None:
@@ -144,6 +145,8 @@ def build_needs(out: Optional[dict], deal: dict, ratings: dict, *, has_capture: 
     if r1 is not None and r1 not in handled and cands:
         handled.add(r1)
         needs.append({"kind": "text", "text": why_no_comps(cands)})
+    if r1 is not None or any("Houses are not used as comps for a condo" in r for r in reasons):
+        needs.append({"kind": "wider"})
     for i, r in enumerate(reasons):
         if i not in handled:
             needs.append({"kind": "text", "raw": r})
@@ -177,5 +180,6 @@ def why_no_comps(cands: list[dict]) -> str:
     head = f"None of the {len(usable)} nearby sales it found could be used as a comp"
     body = (": " + ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]) \
         if parts else ""
-    return (head + body + ". It needs 3. More sales from a wider search would fix this; "
-            "you can also check the list under Left out.")
+    return (head + body + ". It needs 3, and the saved sales nearby were already searched "
+            "wider. A wider search on PropStream can find more; you can also check the list "
+            "under Left out.")

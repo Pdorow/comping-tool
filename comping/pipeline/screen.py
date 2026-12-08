@@ -160,7 +160,9 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
 
 
 def screen(candidates: list[Comp], subject: Subject, premise: str,
-           effective_date: date, *, lenient: bool = False) -> list[tuple[Comp, str, Optional[str]]]:
+           effective_date: date, *, lenient: bool = False,
+           support_age_months: float = SUPPORT_AGE_MONTHS
+           ) -> list[tuple[Comp, str, Optional[str]]]:
     """Apply the screening rules in order (SPEC 4). See module docstring.
 
     Attachment (after the per-comp rules), when the subject is zero lot line or
@@ -173,9 +175,13 @@ def screen(candidates: list[Comp], subject: Subject, premise: str,
     * with at least MIN_SAME_ATTACHMENT eligible same-type comps, eligible comps
       of the other type become support only. With fewer, run.value_premise
       keeps them only if a measured attached rate exists (else support only,
-      shown as context)."""
+      shown as context).
+
+    support_age_months: a best-effort run that widened its search (run.WIDEN_STEPS)
+    accepts sales up to that age."""
     from comping.pipeline.rank import attachment_mismatch
-    out = [(c, *screen_one(c, subject, premise, effective_date, lenient=lenient)) for c in candidates]
+    out = [(c, *screen_one(c, subject, premise, effective_date, lenient=lenient,
+                           support_age_months=support_age_months)) for c in candidates]
     sa = subject.valued_characteristics(premise).attachment
     typed = sa in ("detached", "zero_lot_line")
 
@@ -184,14 +190,14 @@ def screen(candidates: list[Comp], subject: Subject, premise: str,
 
     if not typed:
         if lenient and sum(1 for _, s, _ in out if s == "used") < LENIENT_MIN_SAME:
-            out = _widen_gla(out, subject, premise, effective_date, kin, SUPPORT_AGE_MONTHS)
+            out = _widen_gla(out, subject, premise, effective_date, kin, support_age_months)
         return out
     same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)
-    age = SUPPORT_AGE_MONTHS
+    age = support_age_months
     if same < MIN_SAME_ATTACHMENT:
-        age = RARE_TYPE_AGE_MONTHS
+        age = max(RARE_TYPE_AGE_MONTHS, support_age_months)
         out = [(c, *screen_one(c, subject, premise, effective_date,
-                               support_age_months=RARE_TYPE_AGE_MONTHS, lenient=lenient))
+                               support_age_months=age, lenient=lenient))
                if c.characteristics.attachment == sa and s != "used" else (c, s, r)
                for c, s, r in out]
         same = sum(1 for c, s, _ in out if s == "used" and c.characteristics.attachment == sa)

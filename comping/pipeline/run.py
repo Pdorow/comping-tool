@@ -395,7 +395,9 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     res = _fail(premise, [])
     be = bool(deal.get("best_effort"))
     min_comps = BEST_EFFORT_MIN_COMPS if be else MIN_COMPS
-    screened = screen(comps, subject, premise, eff, lenient=be)
+    widen_age = (deal.get("_widened") or {}).get("months") if be else None
+    screened = screen(comps, subject, premise, eff, lenient=be,
+                      support_age_months=max(12, widen_age or 12))
     status = {c.comp_id: {"status": s, "reason": r} for c, s, r in screened}
     eligible = [c for c, s, _ in screened if s == "used"]
     unadj: frozenset = frozenset()
@@ -456,6 +458,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     if be and len(used) < MIN_COMPS:
         used = [c for c, _ in ranked]
     res["notes"].extend(sel_notes)
+    res["n_used"] = len(used)
     used_ids = {c.comp_id for c in used}
     for c, s in ranked:
         if c.comp_id not in used_ids:
@@ -639,6 +642,13 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             res["assumed_subject_condition"] = subject.condition
         g1, why_be = _best_effort_grade(g1, res, rows, used, rt, recon)
         why1 = why1 + why_be
+    if be and deal.get("_widened") and any(c.from_reserve for c in used):
+        change = GRADES.index(g1) < GRADES.index("C")
+        g1 = "C" if change else g1
+        why1 = why1 + ["wider search: sales from the saved area pull were used: cap C"
+                       + ("" if change else " (no change)")]
+        recon.range_low = min(recon.range_low, round(recon.point * (1 - WIDENED_BAND), -3))
+        recon.range_high = max(recon.range_high, round(recon.point * (1 + WIDENED_BAND), -3))
     if provisional:
         if GRADES.index(g1) < GRADES.index("C"):
             g1 = "C"
@@ -662,6 +672,24 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
 
 
 PROVISIONAL_BAND = 0.08
+WIDEN_STEPS = ((12, 0.25), (18, 0.25), (24, 0.35))   # months, size band
+RESERVE_MAX = 30                                       # reserve sales screened at most
+WIDENED_BAND = 0.10                                    # range at least +/-10% when widened
+
+
+def widened_line(n_close: int, used: list[Comp], eff: date) -> str:
+    """The plain line under the value when the search was widened."""
+    ages = [months_between(_contract(c), eff) for c in used if _contract(c)]
+    dists = [c.distance_mi for c in used if c.distance_mi is not None]
+    head = ("No close sales qualified" if n_close == 0 else
+            f"Only {n_close} close sale{'s' if n_close != 1 else ''} qualified")
+    what = []
+    if ages:
+        what.append(f"up to {max(ages):.0f} months old")
+    if dists:
+        what.append(f"up to {max(dists):.1f} miles away")
+    return (head + ", so the search was widened: sales " + " and ".join(what)
+            + " were used, with less weight on the farther and older ones")
 
 
 SANITY_GAP = 0.20          # a value more than 20% from what a check implies fails it
@@ -1247,6 +1275,59 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         return m, pm, sec, ps
 
     main, provisional, secondary, sec_provisional = value_all()
+    # best effort: too few sales of the subject's kind qualified, so widen into
+    # the deal's saved reserve sales (same kind only) a step at a time
+    if be and (main.get("n_used") or 0) < MIN_COMPS and deal.get("reserve_candidates"):
+        n_close = main.get("n_used") or 0
+        pool = []
+        for raw in deal.get("reserve_candidates") or []:
+            try:
+                c = Comp.from_dict(raw)
+            except Exception:              # an unreadable reserve record is skipped
+                continue
+            if c.comp_id and c.comp_id not in seen:
+                c.from_reserve = True
+                pool.append(c)
+        sg = subject.valued_characteristics(premise).gla_sf
+        added: list[Comp] = []
+        step_used = None
+        for months, band in WIDEN_STEPS:
+            have = {c.comp_id for c in added}
+            pick = [c for c in pool if c.comp_id not in have and c.closing_date
+                    and months_between(c.closing_date, eff) <= months
+                    and (sg is None or (c.characteristics.gla_sf
+                                        and abs(c.characteristics.gla_sf - sg) / sg <= band))]
+            pick.sort(key=lambda c: (c.distance_mi if c.distance_mi is not None else 99,
+                                     abs((c.characteristics.gla_sf or 0) - (sg or 0))))
+            pick = pick[:max(0, RESERVE_MAX - len(added))]
+            if not pick:
+                continue
+            notes.extend(rate_candidates(pick, store, rate=rate, rater=rater))
+            apply_condition_fallbacks(pick, deal.get("condition_fallbacks") or {})
+            assume_conditions(pick)
+            for c in pick:
+                seen.add(c.comp_id)
+                bsmt_record[c.comp_id] = c.characteristics.bsmt_finished_sf
+            comps.extend(pick)
+            added.extend(pick)
+            bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be)
+            deal["_widened"] = {"months": months, "band": band}
+            main, provisional, secondary, sec_provisional = value_all()
+            step_used = (months, band)
+            if (main.get("n_used") or 0) >= MIN_COMPS:
+                break
+        if added:
+            used_r = [c for c in (main.get("used") or []) if c.from_reserve]
+            out["widened"] = {"close_sales": n_close, "months": step_used[0],
+                              "size_band": step_used[1], "reserves_added": len(added),
+                              "reserves_used": [c.comp_id for c in used_r]}
+            if used_r and main.get("ok"):
+                line = widened_line(n_close, main.get("used") or [], eff)
+                out["widened"]["text"] = line
+                main["flags"].insert(0, line)
+            notes.append(f"wider search: {len(added)} saved area sale(s) of the same kind "
+                         f"screened (up to {step_used[0]} months, size +/-{step_used[1]:.0%}); "
+                         f"{len(used_r)} used")
     # best effort: a used comp whose basement is still unknown (or only estimated
     # from the description) gets one low-cost photo look, then the value is redone
     if be:

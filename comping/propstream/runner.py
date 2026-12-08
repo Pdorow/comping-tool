@@ -44,11 +44,12 @@ SEARCH_URL = APP_URL + "/search"
 LOGIN_HOST = "login.propstream.com"
 LOGIN_WAIT_S = 600
 RADII = (0.5, 1.0, 2.0)
-MIN_SOLD = 10
+MIN_SOLD = 10                     # (kept for reference: the old raw-row target)
+MIN_USABLE = 6                    # tight pull: usable sales wanted before stopping
 TIGHT_MONTHS = 12
 WIDE_MONTHS = 18
 WIDE_RADIUS = 2.0
-SQFT_PCTS = (0.20, 0.25)          # tight band first, then widened band
+SQFT_PCTS = (0.20, 0.25, 0.35)    # tight band first, then widened bands
 WIDE_SQFT_PCT = 0.50
 MIN_AREA_SALES = 150
 # area pull: start at 2 mi / 18 months, widen one step at a time while the
@@ -147,6 +148,34 @@ def _row_num(r: dict, *keys) -> Optional[float]:
         if v is not None:
             return v
     return None
+
+
+def tight_ladder() -> list[tuple[float, float, int]]:
+    """The tight pull's steps, (miles, sq ft band, months), in order: the
+    distance first, then the size band, then the months (12 -> 18 -> 24) at
+    the widest distance and band."""
+    steps = [(m, p, TIGHT_MONTHS) for p in SQFT_PCTS for m in RADII]
+    steps += [(RADII[-1], SQFT_PCTS[-1], mo) for mo in (18, 24)]
+    return steps
+
+
+def usable_sales(rows: list[dict], subject: dict, pct: float) -> list[dict]:
+    """Distinct sold rows that can be comps: the subject's kind (never another
+    kind), size known, and inside +/-pct of the subject's size (any known size
+    when the subject's is unknown)."""
+    gla = subject.get("gla")
+    kind = subject.get("kind") or "house"
+    out = []
+    for r in sold_sales(rows, subject.get("id")):
+        if mapper.is_same_kind(r, None, kind) is False:
+            continue
+        sf = _row_num(r, "livingSquareFeet", "squareFeet")
+        if not sf:
+            continue
+        if gla and abs(sf - gla) / gla > pct:
+            continue
+        out.append(r)
+    return out
 
 
 def rank_rows(rows: list[dict], subject: dict, max_n: int) -> list[dict]:
@@ -698,31 +727,40 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
     run.open_comparables_tab()
     run.set_data_set_both()
 
-    # tight pull: widen the distance one step at a time, then the sq ft band
-    start = months_back(eff, TIGHT_MONTHS)
-    tight_rows, used = [], None
-    for pct in SQFT_PCTS:
+    # tight pull: widen the distance, then the sq ft band, then the months, until
+    # enough USABLE sales (subject's kind, size known and in the band) are seen
+    tight_rows, used, usable = [], None, []
+    ladder = tight_ladder()
+    if not gla:                       # no size: the band changes nothing, skip those steps
+        ladder = [st for st in ladder if st[1] == SQFT_PCTS[0] or st[2] != TIGHT_MONTHS]
+    for k, (miles, pct, months) in enumerate(ladder):
         band = sqft_band(gla, pct)
-        for miles in RADII:
-            rows = run.apply_filters(filter_values(start, eff, band, miles),
-                                     f"{miles:g} mi")
-            n = len(sold_sales(rows, sid))
-            cap = " (row cap reached)" if len(rows) >= ROW_CAP else ""
-            run.log(f"tight pull: {miles:g} mi, sq ft {band[0]}-{band[1]} (+/-{pct:.0%}), "
-                    f"last {TIGHT_MONTHS} months: {len(rows)} rows, {n} sold sales{cap}")
-            tight_rows, used = rows, {"miles": miles, "sqft_pct": pct, "sqft": band}
-            if n >= MIN_SOLD:
-                break
-            if miles != RADII[-1]:
-                run.log(f"fewer than {MIN_SOLD} sold sales: widening the distance")
-        if len(sold_sales(tight_rows, sid)) >= MIN_SOLD:
+        start = months_back(eff, months)
+        rows = run.apply_filters(filter_values(start, eff, band, miles), f"{miles:g} mi")
+        n = len(sold_sales(rows, sid))
+        usable = usable_sales(rows, subject, pct)
+        cap = " (row cap reached)" if len(rows) >= ROW_CAP else ""
+        run.log(f"tight pull: {miles:g} mi, sq ft {band[0]}-{band[1]} (+/-{pct:.0%}), "
+                f"last {months} months: {len(rows)} rows, {n} sold sales, "
+                f"{len(usable)} usable{cap}")
+        tight_rows, used = rows, {"miles": miles, "sqft_pct": pct, "sqft": band,
+                                  "months": months, "usable": len(usable)}
+        if len(usable) >= MIN_USABLE:
             break
-        if pct != SQFT_PCTS[-1]:
-            run.log(f"still fewer than {MIN_SOLD} at {RADII[-1]:g} mi: widening the sq ft band")
+        if k + 1 < len(ladder):
+            nm, np_, nmo = ladder[k + 1]
+            what = ("the distance" if nm != miles else "the sq ft band" if np_ != pct
+                    else "the months")
+            run.log(f"fewer than {MIN_USABLE} usable sales: widening {what}")
 
-    # candidates come from the tight pull, while its rows are in the table
-    picks = rank_rows(tight_rows, subject, max_candidates)
-    run.log(f"{len(picks)} candidates picked (nearest in size and distance)")
+    # candidates come from the tight pull, while its rows are in the table:
+    # usable sales first; the rest only when too few are usable
+    picks = rank_rows(usable, subject, max_candidates)
+    if len(picks) < 3:
+        have = {mapper._pid(r, None) for r in picks}
+        picks += [r for r in rank_rows(tight_rows, subject, max_candidates)
+                  if mapper._pid(r, None) not in have][:max_candidates - len(picks)]
+    run.log(f"{len(picks)} candidates picked (usable first, nearest in size and distance)")
     opened = 0
     for r in picks:
         if run.open_viewer(mapper._pid(r, None)):

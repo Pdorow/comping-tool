@@ -32,7 +32,8 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
     same subdivision; x0.8 when the finished basement line rests on an
     estimated basement size; x0.75 for a contract more than 12 months old with no time
     line (a rare-type comp from the 24-month window, trend not significant);
-    then normalised. Returns (weights, reasons) keyed by comp_id;
+    a sale from the wider search (from_reserve): x0.8 beyond 1 mile, x0.9 when
+    older than 12 months (time-adjusted); then normalised. Returns (weights, reasons) keyed by comp_id;
     each reason is a '; '-joined string.
     """
     if not rows:
@@ -69,6 +70,17 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
                 and any(gl.line == "bsmt_finish" for gl in r.lines)):
             w *= BSMT_ESTIMATE_WEIGHT
             why.append(f"x{BSMT_ESTIMATE_WEIGHT:g} finished basement estimated, not on record")
+        if getattr(c, "from_reserve", False):
+            f, parts = 1.0, []
+            if (c.distance_mi or 0) > 1.0:
+                f *= 0.8
+                parts.append(f"{c.distance_mi:.1f} mi away")
+            if (r.months or 0) > 12 and any(gl.line == "time" for gl in r.lines):
+                f *= 0.9
+                parts.append(f"{r.months:.0f} months old")
+            if f < 1.0:
+                w *= f
+                why.append(f"x{f:g} from the wider search ({', '.join(parts)})")
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")

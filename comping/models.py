@@ -136,6 +136,7 @@ class Comp(_Base):
     distance_mi: Optional[float] = None
     same_subdivision: bool = False
     same_building: bool = False                # condo: a unit in the subject's building / plat
+    from_reserve: bool = False                 # brought in by a widened search (saved area sales)
     crosses_boundary: bool = False             # arterial / rail / water / school line (KB 6.2)
     location_adj_usd: Optional[float] = None   # supported location step, comp -> subject
     location_adj_basis: Optional[str] = None

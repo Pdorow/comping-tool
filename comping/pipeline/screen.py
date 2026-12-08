@@ -21,6 +21,7 @@ LENIENT_GLA_BAND = 0.35  # best effort: same-type comps when fewer than 3 qualif
 LENIENT_MIN_SAME = 3
 SUPPORT_AGE_MONTHS = 12  # older -> support only (KB 6.2)
 REJECT_AGE_MONTHS = 24   # older -> rejected
+NOT_A_CONDO = "not a condo; the subject is a condo unit (houses are not used as comps for a condo)"
 MIN_SAME_ATTACHMENT = 3  # fewer same-type comps: the attachment type is rare
 RARE_TYPE_AGE_MONTHS = 24  # same-type window when the type is rare (KB 6.2 extension)
 DATA_LINES = [("gla_sf", "gla"), ("baths_full", "bath_full"), ("baths_half", "bath_half"),
@@ -67,6 +68,8 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     # attachment: a condo is not comparable to a fee-simple house
     sa = subject.valued_characteristics(premise).attachment
     ca = comp.characteristics.attachment
+    if sa == "condo" and ca != "condo":
+        return "rejected", NOT_A_CONDO
     if ca == "condo" and sa != "condo":
         if comp.characteristics.condo_twin and sa == "zero_lot_line":
             support.append("condo-platted twin home: shown as support, kept out of the main "

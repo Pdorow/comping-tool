@@ -97,7 +97,7 @@ footer {
   h2 { break-after: avoid; }
   .simple tr { break-inside: avoid; }
 }
-@media (max-width: 760px) {
+@media screen and (max-width: 760px) {
   .sheet { padding: 20px 16px; margin: 0; }
   .value { grid-template-columns: 1fr; gap: 12px; }
   .grid-block { overflow-x: auto; }

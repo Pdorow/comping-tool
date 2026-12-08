@@ -268,8 +268,8 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
     (re.compile(r"^PROVISIONAL: condition ratings from listing text"),
      lambda m, c: "Provisional: comp conditions come from listing text, not photos, so "
                   "confidence is capped and the range is wider"),
-    (re.compile(r"^PROVISIONAL: comp conditions from listing text"),
-     lambda m, c: "Capped at C because comp conditions come from listing text, not photos"),
+    (re.compile(r"^PROVISIONAL: comp conditions from (.+?) \(no photo ratings\)"),
+     lambda m, c: f"Capped at C because comp conditions come from {m.group(1)}, not photos"),
     (re.compile(r"^status needs_review: PROVISIONAL"),
      lambda m, c: "Provisional: check the comp conditions before relying on the value"),
     (re.compile(r"^(\w+): no usable rate \((.*)\); differences left unadjusted"),

@@ -263,6 +263,8 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
         side = "".join(f"<div><span>{_e(k)}</span><strong>{_usd(v)}</strong></div>" for k, v in [
             ("Most to pay for a flip", mao.get("flip")),
             ("Most to pay to wholesale", mao.get("wholesale"))] if v is not None)
+        prov += "".join(f'<p class="flag"><strong>Check this value.</strong> {_e(c["text"])}.</p>'
+                        for c in out.get("sanity") or [] if c.get("failed"))
         parts.append(f"""<section class="value">
 <div><p class="label">{_e(label + finish)}</p><p class="figure">{_usd(b.get('point'))}</p>
 <p class="range">Likely between <strong>{_k(b.get('low'))}</strong> and

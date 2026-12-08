@@ -462,6 +462,9 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             status[c.comp_id] = {"status": "support_only",
                                  "reason": f"ranked below the selected comps (score {s:g})"}
     res["screen"] = status
+    if len(used) < min_comps and subject.valued_characteristics(premise).attachment == "condo":
+        res["reasons"].append(condo_stop_reason(comps, status))
+        return res
     if len(used) < min_comps:
         res["reasons"].append(
             f"R1 only {len(used)} comp(s) survive screening for the {premise} premise "
@@ -639,7 +642,12 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     if provisional:
         if GRADES.index(g1) < GRADES.index("C"):
             g1 = "C"
-        why1 = why1 + ["PROVISIONAL: comp conditions from listing text (no photo ratings); "
+        srcs = sorted({c.rating_status for c in used
+                       if c.rating_status in ("listing_text", "assessor_prior")})
+        src_txt = " and ".join({"listing_text": "listing text",
+                                "assessor_prior": "the assessor card"}[x] for x in srcs) \
+            or "listing text"
+        why1 = why1 + [f"PROVISIONAL: comp conditions from {src_txt} (no photo ratings); "
                        "grade capped at C"]
         lo, hi = recon.range_low, recon.range_high
         recon.range_low = min(lo, round(recon.point * (1 - PROVISIONAL_BAND), -3))
@@ -654,6 +662,89 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
 
 
 PROVISIONAL_BAND = 0.08
+
+
+SANITY_GAP = 0.20          # a value more than 20% from what a check implies fails it
+
+
+def _gap_text(gap: float, what: str) -> str:
+    return f"This is {abs(gap) * 100:.0f}% {'above' if gap > 0 else 'below'} {what}"
+
+
+def sanity_checks(point: float, subject: Subject, comps: list[Comp], res: dict, deal: dict,
+                  eff: date, premise: str) -> list[dict]:
+    """Checks every valued run gets, each {name, implied, gap_pct, n, failed, text}:
+    PropStream's estimate for the subject (as-is only: it knows nothing of a
+    rehab), recent sales in the subject's own building (time-adjusted median),
+    and the median price per sq ft of same-kind sales near it times its size
+    (sales in the subject's own condition when that is known).
+    A check fails when the value is more than 20% away from what it implies."""
+    out: list[dict] = []
+    est = (deal.get("subject_estimate") or {}).get("value")
+    if est and premise == "as_is" and point:
+        gap = (point - float(est)) / float(est)
+        out.append({"name": "estimate", "implied": float(est), "gap_pct": round(gap * 100, 1),
+                    "failed": abs(gap) > SANITY_GAP,
+                    "text": _gap_text(gap, f"PropStream's estimate of ${float(est):,.0f}")})
+    rt = res.get("rates")
+    tr = rt.get("time") if rt is not None else None
+    monthly = float(tr.value) / 100.0 if tr is not None and tr.unit == "pct_per_month" else 0.0
+    sc = subject.valued_characteristics(premise)
+    kind = sc.attachment
+
+    def ok_sale(c: Comp) -> bool:
+        return (c.sale_type == "arms_length" and c.sale_price and c.closing_date is not None
+                and 0 <= months_between(c.closing_date, eff) <= 24)
+    same_b = [c for c in comps if getattr(c, "same_building", False) and ok_sale(c)]
+    if same_b and point:
+        adj = [float(c.sale_price) * (1 + monthly * months_between(c.closing_date, eff))
+               for c in same_b]
+        med = statistics.median(adj)
+        if premise == "as_is":
+            gap = (point - med) / med
+            out.append({"name": "same_building", "implied": round(med), "n": len(same_b),
+                        "gap_pct": round(gap * 100, 1), "failed": abs(gap) > SANITY_GAP,
+                        "text": _gap_text(gap, f"what {len(same_b)} recent sale(s) in the same "
+                                               f"building suggest (${med:,.0f})")})
+    kin = [c for c in comps if ok_sale(c) and c.characteristics.gla_sf
+           and months_between(c.closing_date, eff) <= 12
+           and ((kind == "condo") == (c.characteristics.attachment == "condo"))
+           and (res.get("screen", {}).get(c.comp_id) or {}).get("status") in ("used", "support_only")]
+    scond = subject.valued_condition(premise)
+    if scond and not deal.get("_assumed_subject_condition"):
+        kin = [c for c in kin if c.condition == scond]   # raw $/sf only means much like for like
+    if len(kin) >= 3 and sc.gla_sf and point and premise == "as_is":
+        ppsf = statistics.median(float(c.sale_price) / float(c.characteristics.gla_sf) for c in kin)
+        implied = ppsf * float(sc.gla_sf)
+        gap = (point - implied) / implied
+        out.append({"name": "price_per_sf", "implied": round(implied), "n": len(kin),
+                    "ppsf": round(ppsf), "gap_pct": round(gap * 100, 1),
+                    "failed": abs(gap) > SANITY_GAP,
+                    "text": _gap_text(gap, f"the median ${ppsf:,.0f} a sq ft of {len(kin)} "
+                                           "nearby sales of the same kind (times this "
+                                           "home's size)")})
+    return out
+
+
+def condo_stop_reason(comps: list[Comp], status: dict) -> str:
+    """Plain words for a condo with too few condo comps. Houses never stand in."""
+    condos = [c for c in comps if c.characteristics.attachment == "condo"]
+    tail = (" Houses are not used as comps for a condo. Widen the search (a longer time "
+            "window or a larger distance) to find more condo sales.")
+    if not condos:
+        return "No condo sales were found near this unit, so it cannot be valued." + tail
+    why = {}
+    for c in condos:
+        r = (status.get(c.comp_id) or {}).get("reason") or ""
+        key = ("size not on record" if "GLA unknown" in r else
+               "too different in size" if r.startswith("R5 GLA") else
+               "sold too long ago" if "months before" in r else
+               "not a normal market sale" if ("R2" in r or "arm" in r) else
+               r.split(";")[0][:60] or "held back")
+        why[key] = why.get(key, 0) + 1
+    detail = ", ".join(f"{n} {k}" for k, n in sorted(why.items(), key=lambda kv: -kv[1]))
+    return (f"{len(condos)} condo sale(s) were found near this unit but none qualified "
+            f"({detail}), so it cannot be valued." + tail)
 
 
 def _best_effort_grade(g: str, res: dict, rows, used, rt, recon) -> tuple[str, list[str]]:
@@ -1230,9 +1321,14 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
             notes.append(f"rates: {trim['note']}")
     block = _block(main)
     if provisional:
+        guessed = [c for c in main.get("used") or [] if c.rating_status in FALLBACK_STATUSES]
+        src_word = {"listing_text": "listing text", "assessor_prior": "the assessor card"}
         out["provisional"] = {
-            "reason": "comp condition ratings come from listing text / assessor records, not "
-                      "photos; photo ratings will replace them",
+            "reason": "condition of " + "; ".join(
+                f"{(c.address or c.comp_id).split(',')[0]} from "
+                f"{src_word.get(c.rating_status, c.rating_status)}" for c in guessed)
+                      + " (no photo rating); a photo rating or your own rating replaces it",
+            "comps": [c.comp_id for c in guessed],
             "fallback_ratings": fallbacks,
             "unadjusted_lines": main.get("unadjusted_lines") or [],
             "unadjusted_by_comp": main.get("unadjusted") or {},
@@ -1270,6 +1366,18 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         return finish("needs_human")
 
     recon = main["recon"]
+    checks = sanity_checks(recon.point, subject, comps, main, deal, eff, premise)
+    out["sanity"] = checks
+    failed = [c for c in checks if c.get("failed")]
+    if failed:
+        for c in failed:
+            flags.append("sanity check: " + c["text"])
+        if main["grade"] != "D":
+            main["grade"] = "D"
+            main["grade_reasons"] = list(main["grade_reasons"]) + [
+                "a sanity check failed (" + "; ".join(c["text"] for c in failed) + "): cap D"]
+            recon.grade, recon.grade_reasons = main["grade"], main["grade_reasons"]
+            block.update(grade=main["grade"], grade_reasons=main["grade_reasons"])
     out.update(confidence=main["grade"], grade_before_caps=main["grade_before_caps"],
                grade_reasons=main["grade_reasons"], weights=block["weights"],
                unadjusted_range=block["unadjusted_range"],

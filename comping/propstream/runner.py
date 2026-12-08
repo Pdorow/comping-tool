@@ -150,21 +150,36 @@ def _row_num(r: dict, *keys) -> Optional[float]:
 
 
 def rank_rows(rows: list[dict], subject: dict, max_n: int) -> list[dict]:
-    """Up to max_n distinct sold single-family rows nearest the subject in size
-    and distance.
-    subject: {'id', 'gla', 'lat', 'lon'}. Score = |dGLA|/GLA + distance/2 mi."""
+    """Up to max_n distinct sold rows of the subject's kind nearest it in size
+    and distance: single-family for a house or twin home, condos for a condo.
+    subject: {'id', 'gla', 'lat', 'lon'} and, for a condo, 'kind': 'condo',
+    'address', 'parcel', 'subdivision'. Score = |dGLA|/GLA + distance/2 mi; a
+    condo in the subject's building scores 1.0 better, one in its complex
+    (subdivision) 0.5 better."""
     gla, lat, lon = subject.get("gla"), subject.get("lat"), subject.get("lon")
+    kind = subject.get("kind") or "house"
+    sub = str(subject.get("subdivision") or "").strip().lower()
     scored = []
     for r in sold_sales(rows, subject.get("id")):
-        if mapper.is_single_family(r) is False:
-            continue                       # condo, commercial, land ...: never a candidate
+        if mapper.is_same_kind(r, None, kind) is False:
+            continue                       # another kind of property: never a candidate
+        bonus = 0.0
+        if kind == "condo":
+            a = r.get("address")
+            addr = r.get("streetAddress") or (a.get("streetAddress") if isinstance(a, dict)
+                                              else a)
+            if mapper.same_building(addr, r.get("apn"), subject.get("address"),
+                                    subject.get("parcel")):
+                bonus = 1.0
+            elif sub and str(r.get("subdivision") or "").strip().lower() == sub:
+                bonus = 0.5
         sf = _row_num(r, "livingSquareFeet", "squareFeet")
         d = mapper._num(r.get("distanceFromSubject"))
         d = d if d is not None else mapper.haversine_mi(
             lat, lon, _row_num(r, "latitude"), _row_num(r, "longitude"))
         size_part = abs(sf - gla) / gla if (sf and gla) else 1.0
         dist_part = (d / 2.0) if d is not None else 1.0
-        scored.append((size_part + dist_part, mapper._pid(r, None), r))
+        scored.append((size_part + dist_part - bonus, mapper._pid(r, None), r))
     scored.sort(key=lambda x: (x[0], x[1] or ""))
     out, seen = [], set()
     for _, pid, r in scored:
@@ -175,6 +190,23 @@ def rank_rows(rows: list[dict], subject: dict, max_n: int) -> list[dict]:
         if len(out) >= max_n:
             break
     return out
+
+
+def assessor_subject_gla(detail: dict, log=print) -> Optional[float]:
+    """The subject's living area from its public assessor card (saved, or one
+    paced lookup) when PropStream has none, so the size filter can be used."""
+    try:
+        from comping.assessor.gather import gather
+        sid = str(detail.get("id") or detail.get("propertyId"))
+        recs = gather({"details": {sid: detail}, "comparables": []}, sid, data_dir(),
+                      log=lambda m: None)
+        g = mapper._num((recs.get(sid) or {}).get("gla_sf"))
+        if g:
+            log(f"subject GLA: not in PropStream, using {g:g} from the assessor card")
+        return g
+    except Exception as e:          # no card, no source, blocked: keep going without
+        log(f"subject GLA: assessor card not available ({type(e).__name__})")
+        return None
 
 
 def load_extra(path: Optional[str]) -> dict:
@@ -651,7 +683,14 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
         elif not gla:
             run.log(f"subject GLA: not in PropStream, using {user_gla:g} from --extra")
         gla = user_gla
-    subject = {"id": sid, "gla": gla, "lat": subj.lat, "lon": subj.lon}
+    if not gla:
+        gla = assessor_subject_gla(run.rec.details[sid], run.log)
+    kind = mapper.subject_kind(mapper.classify_attachment(None, run.rec.details[sid], None)[0])
+    subject = {"id": sid, "gla": gla, "lat": subj.lat, "lon": subj.lon, "kind": kind,
+               "address": subj.address, "parcel": subj.parcel_id,
+               "subdivision": subj.subdivision}
+    if kind == "condo":
+        run.log("subject is a condo: only condo sales are candidates (same building first)")
     run.log(f"subject: GLA {gla}, year built {subj.characteristics.year_built}")
     if not gla:
         run.log("subject GLA unknown: no sq ft filter, candidates ranked by distance only "

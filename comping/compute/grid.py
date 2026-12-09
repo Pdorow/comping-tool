@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Optional
 
+from comping import sizes
 from comping.models import (CONDITIONS, Comp, GridLine, GridRow, Rate, RateTable,
                             Subject)
 
@@ -279,13 +280,32 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
             return
         prop(line, d * float(r.value), f"{d:+g} {unit_label} @ {r.value:g}", rate_line)
 
-    diff_line("gla", sc.gla_sf, cc.gla_sf, "gla", "sf", rates.gla_threshold_sf or 0.0)
+    s_sf, c_sf, basis = sizes.pair(sc, cc)
+    if basis == sizes.TOTAL:
+        # compared on total finished size (the comp's above-grade size is not on
+        # record): the lower level is inside the size, so it is priced at the
+        # blend of the above-ground and finished-basement rates, and the
+        # finished-basement line is not adjusted again (no double counting)
+        d = s_sf - c_sf
+        rg, rb = _rate(rates, "gla"), _rate(rates, "bsmt_finish")
+        if abs(d) > (rates.gla_threshold_sf or 0.0):
+            if rg is None:
+                miss("gla")
+            else:
+                v = (float(rg.value) + float(rb.value)) / 2.0 if rb is not None \
+                    else float(rg.value) * 0.75
+                prop("gla", d * v, f"{d:+g} sf total finished (incl. lower level) @ {v:g} "
+                     "(blend of the above-ground and finished-basement rates); the finished "
+                     "basement is inside this size, so it is not adjusted separately", "gla")
+    else:
+        diff_line("gla", s_sf, c_sf, "gla", "sf", rates.gla_threshold_sf or 0.0)
     diff_line("bath_full", sc.baths_full, cc.baths_full, "bath_full", "full bath")
     diff_line("bath_half", sc.baths_half, cc.baths_half, "bath_half", "half bath")
     bsrc = getattr(comp, "bsmt_source", None) or {}
-    diff_line("bsmt_finish", sc.bsmt_finished_sf, cc.bsmt_finished_sf, "bsmt_finish",
-              "finished bsmt sf" + (f" ({bsrc['note']})" if bsrc.get("note") and bsrc.get(
-                  "basis") in ("owner", "stated", "listing", "photos", "estimate") else ""))
+    if basis != sizes.TOTAL:
+        diff_line("bsmt_finish", sc.bsmt_finished_sf, cc.bsmt_finished_sf, "bsmt_finish",
+                  "finished bsmt sf" + (f" ({bsrc['note']})" if bsrc.get("note") and bsrc.get(
+                      "basis") in ("owner", "stated", "listing", "photos", "estimate", "assumed") else ""))
     diff_line("garage_stall", sc.garage_stalls, cc.garage_stalls, "garage_stall", "stall")
 
     # attachment: zero lot line (1) vs detached (0). Only a measured rate is
@@ -319,6 +339,7 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
         gross_pct=gross / price,
         lines_adjusted=sum(1 for gl in lines if gl.amount != 0),
         missing_rates=missing,
+        size_basis=basis,
         months=months,
         unadjusted=unadjusted,
     )

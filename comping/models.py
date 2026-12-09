@@ -82,6 +82,11 @@ class Characteristics(_Base):
     quality: Optional[str] = None          # Q1-Q6
     attachment: Optional[str] = None       # detached / zero_lot_line / condo / unknown
     condo_twin: Optional[bool] = None      # a condo-platted twin home (support only)
+    # size basis (comping.sizes): gla_sf is above-grade unless gla_basis == "total"
+    # (an MLS size that includes the finished lower level); "mls" = an MLS size
+    # whose basis is not settled yet (treated as above-grade)
+    gla_basis: Optional[str] = None
+    total_finished_sf: Optional[float] = None   # above-grade + finished lower level
 
 
 @dataclass
@@ -137,6 +142,7 @@ class Comp(_Base):
     same_subdivision: bool = False
     same_building: bool = False                # condo: a unit in the subject's building / plat
     from_reserve: bool = False                 # brought in by a widened search (saved area sales)
+    garage_source: Optional[dict] = None       # {basis: record|listing|assumed, note}
     crosses_boundary: bool = False             # arterial / rail / water / school line (KB 6.2)
     location_adj_usd: Optional[float] = None   # supported location step, comp -> subject
     location_adj_basis: Optional[str] = None
@@ -204,6 +210,7 @@ class GridRow(_Base):
     missing_rates: list = field(default_factory=list)   # lines that needed a rate and had none
     months: Optional[float] = None
     unadjusted: list = field(default_factory=list)  # provisional runs: differences left unadjusted
+    size_basis: Optional[str] = None   # comping.sizes basis the size line compared on
 
 
 @dataclass

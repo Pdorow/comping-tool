@@ -273,4 +273,5 @@ a.btn { text-decoration: none; display: inline-block; font-size: inherit; }
 .bsmt summary { font-size: 13px; }
 .bsmt .setcond { align-items: center; }
 .bsmt-in { width: 7em; }
+.sanity.soft { background: rgba(142, 142, 147, 0.14); }
 .sanity { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 159, 10, 0.14); color: var(--text); font-size: 14px; }

@@ -335,10 +335,13 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
     tr = float(time_rate.value) if time_rate is not None else 0.0
     pl: dict = {}
     fr: Optional[dict] = None
-    if area_sales:
-        pl = subject_price_level(area_sales, subject_gla, effective_date=effective_date,
+    # the size model is fit on one basis: above-grade sizes only (an MLS total
+    # that counts the finished lower level is left out of the fit)
+    fit_sales = [s for s in (area_sales or []) if s.get("gla_basis") != "total"]
+    if fit_sales:
+        pl = subject_price_level(fit_sales, subject_gla, effective_date=effective_date,
                                  time_rate_pct_per_month=tr)
-        fr = feature_rates(area_sales, effective_date=effective_date,
+        fr = feature_rates(fit_sales, effective_date=effective_date,
                            time_rate_pct_per_month=tr, price_level=pl.get("price_level"),
                            level_gla=pl.get("median_gla"), min_n=min_n)
     # attachment study: when the deal carries sales from other towns
@@ -348,7 +351,7 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
     extra_att = [a for a in (deal.get("attachment_sales") or []) if isinstance(a, dict)]
     if fr is not None and extra_att:
         town = (deal.get("subject") or {}).get("city") or "subject town"
-        pool = [dict(a, town=a.get("town") or town) for a in area_sales] + extra_att
+        pool = [dict(a, town=a.get("town") or town) for a in fit_sales] + extra_att
         fa = feature_rates(pool, effective_date=effective_date, time_rate_pct_per_month=tr,
                            price_level=pl.get("price_level"), level_gla=pl.get("median_gla"),
                            min_n=min_n, group_field="town")

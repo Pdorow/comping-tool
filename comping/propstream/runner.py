@@ -464,10 +464,15 @@ class Runner:
         except Exception:
             # the option would not take a click (seen after several searches in
             # one profile): choose it from the keyboard instead, still in the box
-            self.log("suggestion click did not land: choosing it with the keyboard")
-            p.keyboard.press("ArrowDown")
-            p.wait_for_timeout(400)
-            p.keyboard.press("Enter")
+            # (an address searched before shows only as a "recent search" that
+            # will not take a click): run the typed search with the Search
+            # button and open the result card titled with this address
+            self.log("suggestion click did not land: running the typed search instead")
+            btn = p.get_by_role("button", name="Search", exact=True)
+            try:
+                btn.first.click(timeout=5000)
+            except Exception:
+                p.keyboard.press("Enter")
         details = p.get_by_text("Details", exact=True)
         try:
             details.first.wait_for(state="visible", timeout=20000)
@@ -504,7 +509,26 @@ class Runner:
             loc.first.wait_for(state="visible", timeout=5000)
         except Exception:
             return None
-        return loc.first if loc.count() == 1 else None
+        n = loc.count()
+        if n == 1:
+            return loc.first
+        # the same address can come back twice: the house and a land-only
+        # record of its lot (no value, no sq ft). Keep the one whose card shows
+        # building facts ("SQFT"); the card is the largest block around the
+        # title that holds this title only once
+        with_bldg = []
+        for k in range(min(n, 6)):
+            try:
+                card_text = loc.nth(k).evaluate(
+                    """(el, t) => { let c = el;
+                        while (c.parentElement &&
+                               c.parentElement.innerText.split(t).length - 1 <= 1) c = c.parentElement;
+                        return c.innerText; }""", loc.nth(k).inner_text().strip())
+            except Exception:
+                continue
+            if re.search(r"\bSQFT\b", card_text, re.I):
+                with_bldg.append(k)
+        return loc.nth(with_bldg[0]) if len(with_bldg) == 1 else None
 
     def open_comparables_tab(self) -> list:
         tab = self.page.get_by_text("Comparables & Nearby Listings", exact=True)

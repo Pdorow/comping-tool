@@ -189,9 +189,11 @@ def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
 # ------------------------------------------------------------ one hidden-answer run
 
 def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bool = True,
-              write: bool = True) -> dict:
+              write: bool = True, override: Optional[dict] = None) -> dict:
     """Value the sold house in folder (deal.json + answer.json) with its answer
-    hidden; write result.json; return it."""
+    hidden; write result.json; return it. override (one-fact re-runs, never
+    written): {"condition": "C4"} sets the subject's condition; any other key
+    replaces that subject characteristic (e.g. {"lot_acres": 0.31})."""
     from comping.pipeline.run import run_deal
     folder = Path(folder)
     t0 = time.time()
@@ -211,6 +213,13 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
     prepared.pop("_subject_remarks", None)
     s = prepared["subject"]
     cond = subject_condition_from_words(cond, det, ans, s, prepared)
+    override = dict(override or {})
+    if override:
+        write = False
+        if "condition" in override:
+            cond = dict(cond, condition=override.pop("condition"), confidence="photos",
+                        note="one-fact re-run")
+        s.setdefault("characteristics", {}).update(override)
     if cond.get("condition"):
         s["condition"] = cond["condition"]
         s["condition_confidence"] = cond.get("confidence") or "photos"

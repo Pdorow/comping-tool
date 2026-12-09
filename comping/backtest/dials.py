@@ -19,6 +19,42 @@ DIALS = ("condition", "style", "lot", "trend", "neighborhood")
 _PREFIX = {"condition": ("cond:",), "style": ("style:",), "lot": ("lot",), "trend": ("time",)}
 
 
+import re
+
+# proposed changes tried from saved data (not dials turned off)
+WHATIFS = ("bath_check",)
+_CHECK = re.compile(r"grouped-data check [^(]*\(\$([\d,]+)\)")
+
+
+@contextlib.contextmanager
+def whatif(name: str):
+    """bath_check: a bath rate whose log-price fit fails its own grouped-data
+    check ("weak support") uses the grouped-data value instead, and a half
+    bath is never worth more than half a full bath."""
+    import dataclasses
+    from comping.models import RateTable
+    old_get = RateTable.get
+
+    def get(self, line):
+        r = old_get(self, line)
+        if r is None or line not in ("bath_full", "bath_half"):
+            return r
+        v = r.value
+        m = _CHECK.search(r.basis or "")
+        if m and "weak support" in (r.basis or ""):
+            v = min(v, float(m.group(1).replace(",", "")))
+        if line == "bath_half":
+            full = get(self, "bath_full")
+            if full is not None:
+                v = min(v, full.value / 2)
+        return dataclasses.replace(r, value=v) if v != r.value else r
+    RateTable.get = get
+    try:
+        yield
+    finally:
+        RateTable.get = old_get
+
+
 @contextlib.contextmanager
 def dial_off(name: str):
     from comping.models import RateTable
@@ -65,7 +101,7 @@ def compare(folders: Iterable[Path], store, dials: Iterable[str] = DIALS) -> dic
         out["base"][f.name] = r.get("miss_pct")
     for d in dials:
         out[d] = {}
-        with dial_off(d):
+        with (whatif(d) if d in WHATIFS else dial_off(d)):
             for f in folders:
                 try:
                     r = run_house(f, store, write=False)

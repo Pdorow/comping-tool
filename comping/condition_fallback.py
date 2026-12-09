@@ -176,3 +176,62 @@ def rate_condition(text: Optional[str], *, listing_date=None, sale_date=None,
     ev = ev + rp + up + prior_ev
     return {"condition": prior, "source": "assessor_prior", "confidence": "low",
             "evidence": ev, "prior": prior}
+
+
+# ------------------------------------------- listing words against a photo rating
+
+# clear distress wording: the seller says the house needs work
+DISTRESS = _P(r"\btlc\b", r"needs (some |a little |lots of |a lot of )?(work|updating|updates|repairs?|tlc|love)",
+              r"\bsold as[- ]is\b", r"\bas[- ]is\b", r"investor special", r"handyman( special)?",
+              r"diamond in the rough", r"\bfixer(-| )?(upper)?\b", r"bring your (ideas|vision|tools)",
+              r"sweat equity", r"contractor special", r"rehab (project|opportunity)",
+              r"needs? (a )?(full |complete )?(rehab|renovation|remodel|gut)",
+              r"estate sale.{0,40}as[- ]is", r"roll up your sleeves", r"project (house|home)")
+# clear renovation wording
+RENOVATED = _P(r"(completely|fully|totally|entirely|extensively)\s+(remodel|renovat|rehab|updat)\w*",
+               r"(complete|full|total|whole[- ]house)\s+(remodel|renovation|rehab)",
+               r"top[- ]to[- ]bottom", r"\bgutted\b", r"everything (is )?new", r"\ball new\b")
+# a negation shortly before the phrase cancels it ("no TLC needed", "not a fixer")
+_NEG = re.compile(r"\b(no|not|without|never|zero|none|doesn'?t|don'?t|isn'?t|nothing)\b[\w\s'-]{0,25}$", re.I)
+# ... and so does a phrase followed by "needed? no" style wording
+_NEG_AFTER = re.compile(r"^\W{0,3}(needed\W+)?(not|none)\b", re.I)
+
+
+def _live_hits(rx: re.Pattern, text: str) -> list[str]:
+    out = []
+    for m in rx.finditer(text or ""):
+        before = text[max(0, m.start() - 30):m.start()]
+        after = text[m.end():m.end() + 12]
+        if _NEG.search(before) or _NEG_AFTER.search(after):
+            continue
+        out.append(m.group(0).strip())
+    return out
+
+
+def listing_check(rating: Optional[str], confidence: Optional[str], text: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """(condition, note) after weighing a photo rating against the listing words
+    for the same sale. Clear distress wording pulls a rating of C4 or better
+    one step down (C5 wording: never better than C5). Clear renovation
+    wording lifts a C4 or worse one step only when the photos did not show the
+    house fully (confidence below "photos"). note is None when nothing changed."""
+    if not rating or rating not in CONDITIONS or not text:
+        return rating, None
+    bad = _live_hits(DISTRESS, text)
+    major = _live_hits(C5_NEG, text)
+    good = _live_hits(RENOVATED, text)
+    i = CONDITIONS.index(rating)
+    if (bad or major) and not good:
+        new = _shift(rating, +1) if i <= CONDITIONS.index("C4") else rating
+        if major and CONDITIONS.index(new) < CONDITIONS.index("C5"):
+            new = "C5"
+        if new != rating:
+            words = ", ".join(f'"{x}"' for x in dict.fromkeys(major + bad))
+            return new, (f"photos said {rating}, but the listing says {words}: "
+                         f"counted as {new}")
+        return rating, None
+    if good and not (bad or major) and confidence != "photos" and i >= CONDITIONS.index("C4"):
+        new = _shift(rating, -1)
+        words = ", ".join(f'"{x}"' for x in dict.fromkeys(good))
+        return new, (f"photos said {rating} without showing the whole house, and the listing "
+                     f"says {words}: counted as {new}")
+    return rating, None

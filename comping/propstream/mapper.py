@@ -211,6 +211,41 @@ MERGE_FACTS = ("gla_sf", "bsmt_finished_sf", "beds", "baths_full", "baths_half",
                "year_built", "garage_stalls", "garage_type", "lot_acres")
 
 
+def fact_conflicts(a: dict, have: dict, detail: dict, row: dict) -> list[tuple]:
+    """Large disagreements between the assessor record (a) and PropStream (have)
+    on lot, beds, full baths and year built: [(fact, value to use, source in
+    plain words)]. The value consistent with the listing (MLS beds/baths) or
+    with a believable house wins; otherwise the assessor's stays, flagged.
+    Size is left to the size-basis rules (sizes.py)."""
+    from comping.compute.rates import LOT_MIN_PLAUSIBLE
+    out = []
+    la, lp = _num(a.get("lot_acres")), _num(have.get("lot_acres"))
+    if la and lp and max(la, lp) / min(la, lp) > 2:
+        if la < LOT_MIN_PLAUSIBLE <= lp:
+            out.append(("lot_acres", lp, f"PropStream (the assessor record says {la:.3f} acre, "
+                        f"not believable for a house; PropStream says {lp:.2f})"))
+        elif lp < LOT_MIN_PLAUSIBLE <= la:
+            out.append(("lot_acres", la, f"{ASSESSOR_SOURCE} (PropStream says {lp:.3f} acre, "
+                        "not believable for a house)"))
+        else:
+            out.append(("lot_acres", la, f"{ASSESSOR_SOURCE} (records disagree: PropStream "
+                        f"says {lp:.2f} acre)"))
+    mls = {"beds": _num(_first(detail.get("mlsBedrooms"), row.get("mlsBedrooms"))),
+           "baths_full": _num(_first(detail.get("mlsBathrooms"), row.get("mlsBathrooms")))}
+    for k, gap in (("beds", 2), ("baths_full", 2), ("year_built", 15)):
+        va, vp = _num(a.get(k)), _num(have.get(k))
+        if va is None or vp is None or abs(va - vp) < gap:
+            continue
+        m = mls.get(k)
+        if m is not None and k == "baths_full":
+            m = math.floor(m)
+        if m is not None and abs(vp - m) < abs(va - m):
+            out.append((k, vp, f"PropStream (matches the listing; the assessor record says {va:g})"))
+        else:
+            out.append((k, va, f"{ASSESSOR_SOURCE} (records disagree: PropStream says {vp:g})"))
+    return out
+
+
 def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict],
                 rec: Optional[dict]) -> tuple[Characteristics, dict]:
     """Each fact from the assessor record first, PropStream second, listing text
@@ -240,6 +275,9 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
             out[k], src[k] = a[k], ASSESSOR_SOURCE
         elif have[k] is not None:
             out[k], src[k] = have[k], ps_src[k]
+    for k, v, why in fact_conflicts(a, have, detail, row):
+        out[k] = v
+        src[k] = why
     for k in ("beds", "baths_full", "baths_half", "year_built", "garage_stalls"):
         if out.get(k) is not None:
             out[k] = int(out[k])
@@ -602,6 +640,7 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
         deed_type=deed_type,
         multi_parcel=bool(_first(detail.get("multiParcel"), row.get("multiParcel"))),
         remarks=_scrub_text(detail.get("details")),
+        remarks_date=(lambda d: d.isoformat() if d else None)(to_date(detail.get("mlsListingDate"))),
         unresolved_issue=sale["unresolved"],
         verification_log=log,
     )
@@ -1135,7 +1174,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         xch.pop("style", None)                     # not one of the plain choices
     if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
         for k, v in xch.items():
-            if a_src.get(k) == ASSESSOR_SOURCE and subj["characteristics"].get(k) != v:
+            if str(a_src.get(k) or "").startswith(ASSESSOR_SOURCE) and subj["characteristics"].get(k) != v:
                 diffs.append({"fact": k, "user": v, "assessor": subj["characteristics"].get(k)})
         subj["characteristics"] = {**(subj.get("characteristics") or {}), **xch}
     xpr = xs.pop("post_rehab", None)

@@ -1,0 +1,68 @@
+# Back-test tuning stage, first 10 houses (written 2026-12-09, before any value
+# was seen). Same filters as the pilot (pulls/backtest-pilot.yaml): sold 2 to 8
+# months before the pick date, ordinary arm's-length single-family sale, price
+# band, the area's towns, living area 600-4000 sq ft; newest sale first, the
+# 7th qualifying one (the last when fewer).
+#
+# Seeds (2 per area): from the single-family addresses in the saved captures,
+# in the area's towns, seed A = the one farthest from the pilot house of that
+# area, seed B = the one farthest from both the pilot house and seed A (ties by
+# street address). Sparse areas: the search radius widens 1 -> 2 -> 3 miles
+# until at least min_qualifying sales qualify.
+# Excluded: the six tuning deals, the five pilot houses, any house already
+# picked in this stage.
+pick_date: 2026-12-09
+months_min: 2
+months_max: 8
+nth: 7
+miles: 1.0
+miles_ladder: [1.0, 2.0, 3.0]
+min_qualifying: 14
+sqft: [600, 4000]
+exclude:
+  - "1913 windom way"
+  - "7000 w stevenson st"
+  - "431 dunbar ave"
+  - "649 gerard st"
+  - "3420 s 12th st"
+areas:
+  - name: Madison A
+    seed: "110 N 5th St, Madison, WI"
+    towns: [madison]
+    price: [200000, 500000]
+  - name: Madison B
+    seed: "817 Wheeler Rd, Madison, WI"
+    towns: [madison]
+    price: [200000, 500000]
+  - name: Milwaukee A
+    seed: "1129 S 63rd St, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+  - name: Milwaukee B
+    seed: "8549 Glencoe Cir, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+  - name: Waukesha A
+    seed: "1124 Margaret St, Waukesha, WI"
+    towns: [waukesha]
+    price: [200000, 500000]
+  - name: Waukesha B
+    seed: "704 Westowne Ave, Waukesha, WI"
+    towns: [waukesha]
+    price: [200000, 500000]
+  - name: Elkhorn area A
+    seed: "683 Joshua Ln, Lake Geneva, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva]
+    price: [200000, 500000]
+  - name: Elkhorn area B
+    seed: "327 W Wisconsin St, Delavan, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva]
+    price: [200000, 500000]
+  - name: Sheboygan area A
+    seed: "2212 New Jersey Ave, Sheboygan, WI"
+    towns: [sheboygan, sheboygan falls, kohler]
+    price: [200000, 500000]
+  - name: Sheboygan area B
+    seed: "2113 S 8th St, Sheboygan, WI"
+    towns: [sheboygan, sheboygan falls, kohler]
+    price: [200000, 500000]

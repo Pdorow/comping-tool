@@ -154,6 +154,8 @@ class Comp(_Base):
     multi_parcel: bool = False
     fractional_interest: bool = False
     remarks: Optional[str] = None
+    remarks_date: Optional[str] = None         # listing date of the remarks (do they speak for this sale?)
+    condition_note: Optional[str] = None       # plain words: where the condition came from, when adjusted
     photo_paths: list = field(default_factory=list)
     unresolved_issue: Optional[str] = None     # triggers x0.5 weight (KB 10.2)
     verification_log: list = field(default_factory=list)

@@ -45,7 +45,7 @@ LOGIN_HOST = "login.propstream.com"
 LOGIN_WAIT_S = 600
 RADII = (0.5, 1.0, 2.0)
 MIN_SOLD = 10                     # (kept for reference: the old raw-row target)
-MIN_USABLE = 6                    # tight pull: usable sales wanted before stopping
+MIN_USABLE = 10                   # tight pull: usable sales wanted before stopping (sparse areas widen)
 TIGHT_MONTHS = 12
 WIDE_MONTHS = 18
 WIDE_RADIUS = 2.0
@@ -464,10 +464,15 @@ class Runner:
         except Exception:
             # the option would not take a click (seen after several searches in
             # one profile): choose it from the keyboard instead, still in the box
-            self.log("suggestion click did not land: choosing it with the keyboard")
-            p.keyboard.press("ArrowDown")
-            p.wait_for_timeout(400)
-            p.keyboard.press("Enter")
+            # (an address searched before shows only as a "recent search" that
+            # will not take a click): run the typed search with the Search
+            # button and open the result card titled with this address
+            self.log("suggestion click did not land: running the typed search instead")
+            btn = p.get_by_role("button", name="Search", exact=True)
+            try:
+                btn.first.click(timeout=5000)
+            except Exception:
+                p.keyboard.press("Enter")
         details = p.get_by_text("Details", exact=True)
         try:
             details.first.wait_for(state="visible", timeout=20000)
@@ -504,7 +509,26 @@ class Runner:
             loc.first.wait_for(state="visible", timeout=5000)
         except Exception:
             return None
-        return loc.first if loc.count() == 1 else None
+        n = loc.count()
+        if n == 1:
+            return loc.first
+        # the same address can come back twice: the house and a land-only
+        # record of its lot (no value, no sq ft). Keep the one whose card shows
+        # building facts ("SQFT"); the card is the largest block around the
+        # title that holds this title only once
+        with_bldg = []
+        for k in range(min(n, 6)):
+            try:
+                card_text = loc.nth(k).evaluate(
+                    """(el, t) => { let c = el;
+                        while (c.parentElement &&
+                               c.parentElement.innerText.split(t).length - 1 <= 1) c = c.parentElement;
+                        return c.innerText; }""", loc.nth(k).inner_text().strip())
+            except Exception:
+                continue
+            if re.search(r"\bSQFT\b", card_text, re.I):
+                with_bldg.append(k)
+        return loc.nth(with_bldg[0]) if len(with_bldg) == 1 else None
 
     def open_comparables_tab(self) -> list:
         tab = self.page.get_by_text("Comparables & Nearby Listings", exact=True)
@@ -738,6 +762,7 @@ def wait_for_signin(page, timeout_s: int = LOGIN_WAIT_S) -> bool:
 
 
 HOST_HOURS = 8
+HOST_LOGIN_WAIT_S = 3600           # the kept-open window waits up to an hour for the one sign-in
 
 
 def browser_host() -> int:
@@ -749,7 +774,7 @@ def browser_host() -> int:
     with sync_playwright() as pw:
         ctx, page = _open_window(pw, port=HOST_PORT)
         try:
-            if not wait_for_signin(page):
+            if not wait_for_signin(page, timeout_s=HOST_LOGIN_WAIT_S):
                 _say("Timed out waiting for sign-in.")
                 return 2
             _say(f"Signed in. Keeping the window open for capture runs (up to {HOST_HOURS} h).")
@@ -1150,10 +1175,17 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
         run.open_comparables_tab()
         run.set_data_set_both()
         sq = plan.get("sqft") or [600, 4000]
-        rows = run.apply_filters(filter_values(lo, hi, (int(sq[0]), int(sq[1])),
-                                               float(plan.get("miles") or 1.0)),
-                                 f"pilot {area['name']} {lo}..{hi}")
-        chosen, listed = bp.pick(rows, area, int(plan.get("nth") or 7), lo, hi, sid)
+        ladder = [float(m) for m in plan.get("miles_ladder") or [plan.get("miles") or 1.0]]
+        need = int(plan.get("min_qualifying") or 0)
+        for miles in ladder:          # sparse areas: widen until there are real choices
+            rows = run.apply_filters(filter_values(lo, hi, (int(sq[0]), int(sq[1])), miles),
+                                     f"pick {area['name']} {miles:g} mi {lo}..{hi}")
+            chosen, listed = bp.pick(rows, area, int(plan.get("nth") or 7), lo, hi, sid)
+            if len(listed) >= need:
+                break
+            if miles != ladder[-1]:
+                run.log(f"pick {area['name']}: {len(listed)} qualify within {miles:g} mi "
+                        f"(want {need}): widening")
         run.log(f"pilot {area['name']}: {len(sold_sales(rows, sid))} sold rows, "
                 f"{len(listed)} qualify; pick: {chosen['address'] if chosen else 'none'}")
         if chosen and photos_root is not None:
@@ -1175,6 +1207,7 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
                 run.log(f"subject photos: {len(urls)} in its sale's photo set, "
                         f"{chosen['subject_photos']} saved")
         return {"area": area["name"], "seed": area["seed"], "seed_property_id": sid,
+                "miles": miles,
                 "window": [lo.isoformat(), hi.isoformat()], "rows": len(rows),
                 "row_cap_reached": len(rows) >= ROW_CAP, "qualifying": listed,
                 "nth": int(plan.get("nth") or 7), "pick": chosen}
@@ -1257,6 +1290,9 @@ def _pilot_area(page, area: dict, plan: dict, root: Path, sel: dict, sel_path: P
         return
     if args.action_photos:
         return
+    area = dict(area, exclude=list(area.get("exclude") or []) + [
+        str(a["pick"]["address"]).split(",")[0].lower()
+        for a in sel["areas"] if a.get("pick") and a["area"] != area["name"]])
     rec = pilot_pick(page, area, plan, root / "_select", photos_root=root)
     sel["areas"] = [a for a in sel["areas"] if a["area"] != area["name"]] + [rec]
     sel_path.write_text(json.dumps(sel, indent=1, default=str))

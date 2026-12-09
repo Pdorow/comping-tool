@@ -109,6 +109,24 @@ def _apply_rating(comp: Comp, stored: dict) -> None:
     comp.rating_status = stored.get("rating_status") or "auto"
 
 
+def check_listing_words(comps: list[Comp]) -> list[str]:
+    """Weigh each photo-rated comp's condition against the listing words for
+    the same sale (comping.condition_fallback.listing_check). Human ratings
+    are left alone. Returns notes."""
+    from comping.condition_fallback import listing_check, listing_speaks_for_sale
+    notes = []
+    for c in comps:
+        if c.rating_status not in ("auto",) or not c.condition or not c.remarks:
+            continue
+        if not listing_speaks_for_sale(c.remarks_date, c.closing_date):
+            continue
+        new, note = listing_check(c.condition, c.condition_confidence, c.remarks)
+        if note:
+            c.condition, c.condition_note = new, note
+            notes.append(f"{c.comp_id}: {note}")
+    return notes
+
+
 def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
                     rater: Optional[Rater] = None) -> list[str]:
     """Fill comp condition from stored ratings or the photo rater (SPEC 4).
@@ -1011,7 +1029,8 @@ def _comp_rows(res: dict) -> list[dict]:
             "weight": recon.weights.get(c.comp_id) if recon else None,
             "weight_reason": recon.weight_reasons.get(c.comp_id) if recon else None,
             "condition": c.condition, "condition_confidence": c.condition_confidence,
-            "rating_status": c.rating_status, "distance_mi": c.distance_mi,
+            "rating_status": c.rating_status, "condition_note": c.condition_note,
+            "distance_mi": c.distance_mi,
             "concessions_usd": c.concessions_usd,
             "bsmt_finished_sf": c.characteristics.bsmt_finished_sf,
             "bsmt_source": c.bsmt_source,
@@ -1308,6 +1327,7 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
         seen.add(c.comp_id)
         comps.append(c)
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
+    notes.extend(check_listing_words(comps))
     bsmt_record = {c.comp_id: c.characteristics.bsmt_finished_sf for c in comps
                    if c.characteristics is not None}
     from comping.pipeline.basement import typical_features
@@ -1391,6 +1411,7 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
             if not pick:
                 continue
             notes.extend(rate_candidates(pick, store, rate=rate, rater=rater))
+            notes.extend(check_listing_words(pick))
             apply_condition_fallbacks(pick, deal.get("condition_fallbacks") or {})
             assume_conditions(pick)
             for c in pick:

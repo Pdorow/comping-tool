@@ -230,6 +230,7 @@ def test_capture_keeps_stepping_until_enough_usable_sales(tmp_path, monkeypatch)
     _FakeRunner.calls, _FakeRunner.opened, _FakeRunner.table = [], [], _recorded
     monkeypatch.setattr(R, "Runner", _FakeRunner)
     monkeypatch.setattr(R, "AREA_LADDER", ((2.0, 18),))
+    monkeypatch.setattr(R, "MIN_USABLE", 6)       # the stepping logic, at the old target
     monkeypatch.setattr(mapper, "build_deal", lambda *a, **k: {"candidates": [],
                                                               "area_sales": []})
     summary = R.capture_deal(None, address="3510 Whytecliff Way, Sun Prairie, WI",

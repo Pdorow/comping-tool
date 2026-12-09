@@ -738,6 +738,7 @@ def wait_for_signin(page, timeout_s: int = LOGIN_WAIT_S) -> bool:
 
 
 HOST_HOURS = 8
+HOST_LOGIN_WAIT_S = 3600           # the kept-open window waits up to an hour for the one sign-in
 
 
 def browser_host() -> int:
@@ -749,7 +750,7 @@ def browser_host() -> int:
     with sync_playwright() as pw:
         ctx, page = _open_window(pw, port=HOST_PORT)
         try:
-            if not wait_for_signin(page):
+            if not wait_for_signin(page, timeout_s=HOST_LOGIN_WAIT_S):
                 _say("Timed out waiting for sign-in.")
                 return 2
             _say(f"Signed in. Keeping the window open for capture runs (up to {HOST_HOURS} h).")

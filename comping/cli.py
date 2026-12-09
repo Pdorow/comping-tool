@@ -9,6 +9,7 @@
   comping rates check
   comping ui [--port 8765]
   comping capture login
+  comping capture browser      (keep a signed-in window open; capture runs attach to it)
   comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
   comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml [--municipality Elkhorn]
   comping backtest-pilot capture|run [--plan pulls/backtest-pilot.yaml] [--out backtest/pilot]
@@ -156,6 +157,8 @@ def cmd_capture(args) -> int:
         return 1
     if args.action == "login":
         return runner.login()
+    if args.action == "browser":
+        return runner.browser_host()
     if args.action == "rebuild":
         if not args.out:
             print("capture rebuild needs --out (a folder with capture.json)", file=sys.stderr)
@@ -196,6 +199,11 @@ def cmd_pilot(args) -> int:
             print(f"capture needs the browser extra: pip install -e '.[browser]' ({e})",
                   file=sys.stderr)
             return 1
+        args.action_photos = False
+        return runner.pilot(args)
+    if args.action == "photos":
+        from comping.propstream import runner
+        args.action_photos = True
         return runner.pilot(args)
     store = _store()
     rows = []
@@ -251,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     ui.add_argument("--deals", help="deals folder (default ./deals or COMPING_DEALS_DIR)")
     ui.set_defaults(fn=cmd_ui)
     cp = sub.add_parser("capture", help="PropStream browser capture")
-    cp.add_argument("action", choices=["login", "deal", "rebuild", "twins"],
+    cp.add_argument("action", choices=["login", "browser", "deal", "rebuild", "twins"],
                     help="rebuild: re-make deal.json from a saved capture, with assessor facts; "
                          "twins: the twin-home pull of an --anchors plan into --out")
     cp.add_argument("--anchors", help="twin pull plan YAML (pulls/twins-*.yaml)")
@@ -268,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "(default: source chosen from each property's city)")
     cp.set_defaults(fn=cmd_capture)
     bp = sub.add_parser("backtest-pilot", help="back-test pilot: capture sold houses, run hidden")
-    bp.add_argument("action", choices=["capture", "run"])
+    bp.add_argument("action", choices=["capture", "photos", "run"])
     bp.add_argument("--plan", default="pulls/backtest-pilot.yaml")
     bp.add_argument("--out", default="backtest/pilot")
     bp.add_argument("--only", help="one area (capture) or folder name part (run)")

@@ -135,3 +135,29 @@ def test_run_house_hides_answer_and_rates_subject_once(tmp_path, store):
     bp.run_house(f, store, rater=rater)        # saved rating reused, not paid twice
     assert len(calls) == 1
     assert json.loads((f / "result.json").read_text())["effective_date"] < res["sold"]
+
+
+def test_security_stop_is_a_capture_error_and_check_raises_it():
+    from comping.propstream import runner
+
+    class FakeLoc:
+        def inner_text(self, timeout=None):
+            return "Sign in to PropStream Email Password Forgot password"
+
+    class FakePage:
+        url = "https://login.propstream.com/"
+        frames = []
+
+        def locator(self, sel):
+            return FakeLoc()
+
+        def on(self, *a):
+            pass
+
+    assert issubclass(runner.SecurityStop, runner.CaptureError)
+    r = runner.Runner(FakePage(), None)
+    with pytest.raises(runner.SecurityStop):
+        r.check("test")
+    with pytest.raises(runner.CaptureError) as e:
+        r.fail("a selector was not found")
+    assert not isinstance(e.value, runner.SecurityStop)

@@ -66,6 +66,12 @@ class CaptureError(RuntimeError):
     """Stop the run: a page the runner must not handle on its own."""
 
 
+class SecurityStop(CaptureError):
+    """Sign-in page, CAPTCHA / human check or an unknown page: stop everything
+    (never retried). Other CaptureErrors are script stalls: a multi-house run
+    skips that house and keeps the signed-in window."""
+
+
 # ------------------------------------------------------------- pure helpers
 
 def slugify(address: str) -> str:
@@ -344,7 +350,7 @@ class Runner:
         _say(msg)
 
     # ---- safety
-    def fail(self, msg: str) -> None:
+    def fail(self, msg: str, kind=None) -> None:
         if self.out is not None:
             try:
                 self.out.mkdir(parents=True, exist_ok=True)
@@ -352,7 +358,7 @@ class Runner:
                 msg += f" (screenshot: {self.out / 'failure.png'})"
             except Exception:
                 pass
-        raise CaptureError(msg)
+        raise (kind or CaptureError)(msg)
 
     def check(self, where: str) -> None:
         p = self.page
@@ -363,12 +369,12 @@ class Runner:
         state = classify_page(p.url, text, [f.url for f in p.frames])
         if state == "login":
             self.fail(f"{where}: PropStream shows the sign-in page. Run `comping capture login` "
-                      "and sign in by hand, then retry")
+                      "and sign in by hand, then retry", SecurityStop)
         if state == "captcha":
             self.fail(f"{where}: PropStream shows a CAPTCHA or human check. Stopped; "
-                      "a person has to deal with it in the browser")
+                      "a person has to deal with it in the browser", SecurityStop)
         if state != "app":
-            self.fail(f"{where}: unrecognised page {p.url}")
+            self.fail(f"{where}: unrecognised page {p.url}", SecurityStop)
 
     def close_updates_popup(self) -> None:
         """The 'PropStream Updates' dialog on the search page has a Close button.
@@ -438,8 +444,13 @@ class Runner:
         i = None
         end = time.time() + 20
         while time.time() < end:
-            texts = [t.strip() for t in opts.all_inner_texts()[:10]]
-            i = match_suggestion(address, texts)
+            texts = [t.strip() for t in opts.all_inner_texts()[:60]]
+            # an address searched before is also in the hidden "Recent
+            # Searches" list (it grows with each search): wait for a visible
+            # matching option, the live suggestion
+            vis = [t if match_suggestion(address, [t]) == 0 and opts.nth(j).is_visible() else ""
+                   for j, t in enumerate(texts)]
+            i = match_suggestion(address, vis)
             if i is not None:
                 break
             p.wait_for_timeout(500)
@@ -448,15 +459,30 @@ class Runner:
             self.fail(f"no address suggestion matched {address!r}; saw {texts[:5]}")
         self.log(f"suggestion chosen: {texts[i]}")
         _pause()
-        opts.nth(i).click()
+        try:
+            opts.nth(i).click(timeout=6000)
+        except Exception:
+            # the option would not take a click (seen after several searches in
+            # one profile): choose it from the keyboard instead, still in the box
+            self.log("suggestion click did not land: choosing it with the keyboard")
+            p.keyboard.press("ArrowDown")
+            p.wait_for_timeout(400)
+            p.keyboard.press("Enter")
         details = p.get_by_text("Details", exact=True)
         try:
             details.first.wait_for(state="visible", timeout=20000)
+            opener = details.first
         except Exception:
-            self.check("property card")
-            self.fail("the property card (with its Details button) did not appear")
+            # several properties matched (e.g. "S 12th St" and "S 12th Pl"): the
+            # results list shows a card per property; open the one whose title is
+            # this address
+            opener = self._result_card(texts[i])
+            if opener is None:
+                self.check("property card")
+                self.fail("the property card (with its Details button) did not appear")
+            self.log(f"several properties matched: opening the card titled {texts[i]!r}")
         _pause()
-        self._wait_response(lambda i: i["kind"] == "detail", lambda: details.first.click(),
+        self._wait_response(lambda i: i["kind"] == "detail", lambda: opener.click(),
                             "opening the property")
         p.wait_for_url(re.compile(r"/search/\d+"), timeout=20000)
         pid = property_id_from_url(p.url)
@@ -465,6 +491,20 @@ class Runner:
         self._wait_until(lambda: pid in self.rec.details, "subject detail data")
         self.log(f"subject property id {pid}")
         return pid
+
+    def _result_card(self, suggestion: str):
+        """The results-list title link of exactly this address, or None. The
+        list writes "3420 S 12th St Sheboygan, WI 53081" (no comma after the
+        street); matched on the full title text."""
+        street = suggestion.split(",")[0].strip()
+        rest = ",".join(suggestion.split(",")[1:]).strip()
+        title = re.compile(rf"^\s*{re.escape(street)}\s*,?\s*{re.escape(rest)}\s*$", re.I)
+        loc = self.page.get_by_text(title)
+        try:
+            loc.first.wait_for(state="visible", timeout=5000)
+        except Exception:
+            return None
+        return loc.first if loc.count() == 1 else None
 
     def open_comparables_tab(self) -> list:
         tab = self.page.get_by_text("Comparables & Nearby Listings", exact=True)
@@ -621,12 +661,43 @@ def body_matches(body: dict, want: dict) -> bool:
 
 # ------------------------------------------------------------------ commands
 
+HOST_PORT = 9333                   # kept-open window (comping capture browser), localhost only
+
+
 def _launch(pw, headless: bool = False):
+    """(context, page). Attaches to the kept-open signed-in window started by
+    `comping capture browser` when it is running (closing the returned context
+    then only disconnects); else opens the window itself."""
+    try:
+        br = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{HOST_PORT}", timeout=3000)
+        ctx = br.contexts[0]
+        page = ctx.new_page()
+        _say("attached to the open PropStream window")
+
+        class _Attached:
+            def close(self_inner):
+                try:
+                    page.close()
+                except Exception:
+                    pass
+                try:
+                    br.close()       # disconnects; the window stays open
+                except Exception:
+                    pass
+        return _Attached(), page
+    except Exception:
+        pass
+    return _open_window(pw, headless)
+
+
+def _open_window(pw, headless: bool = False, port: Optional[int] = None):
     prof = profile_dir()
     prof.mkdir(parents=True, exist_ok=True)
+    args = [f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"] \
+        if port else []
     ctx = pw.chromium.launch_persistent_context(
         str(prof), headless=headless, viewport={"width": 1440, "height": 900},
-        accept_downloads=False)
+        accept_downloads=False, args=args)
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     return ctx, page
 
@@ -664,6 +735,36 @@ def wait_for_signin(page, timeout_s: int = LOGIN_WAIT_S) -> bool:
                 return True
         page.wait_for_timeout(1000)
     return False
+
+
+HOST_HOURS = 8
+
+
+def browser_host() -> int:
+    """`comping capture browser`: open the PropStream window, wait for the
+    person to sign in by hand, and keep it open (up to HOST_HOURS, or until it
+    is closed or signed out) so capture commands attach to it instead of
+    opening a new window that needs another sign-in."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        ctx, page = _open_window(pw, port=HOST_PORT)
+        try:
+            if not wait_for_signin(page):
+                _say("Timed out waiting for sign-in.")
+                return 2
+            _say(f"Signed in. Keeping the window open for capture runs (up to {HOST_HOURS} h).")
+            end = time.time() + HOST_HOURS * 3600
+            while time.time() < end:
+                if not ctx.pages:
+                    _say("window closed")
+                    return 0
+                time.sleep(30)
+            return 0
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
 
 
 def login() -> int:
@@ -1034,7 +1135,8 @@ def deal(args) -> int:
 
 # --------------------------------------------------- back-test pilot (sold houses)
 
-def pilot_pick(page, area: dict, plan: dict, out: Path) -> dict:
+def pilot_pick(page, area: dict, plan: dict, out: Path,
+               photos_root: Optional[Path] = None) -> dict:
     """From the area's seed address, pull its sold comparables in the window
     and pick the Nth qualifying sale (comping.backtest.pilot.pick). Returns the
     selection record (rule, seed, qualifying list, pick)."""
@@ -1054,6 +1156,24 @@ def pilot_pick(page, area: dict, plan: dict, out: Path) -> dict:
         chosen, listed = bp.pick(rows, area, int(plan.get("nth") or 7), lo, hi, sid)
         run.log(f"pilot {area['name']}: {len(sold_sales(rows, sid))} sold rows, "
                 f"{len(listed)} qualify; pick: {chosen['address'] if chosen else 'none'}")
+        if chosen and photos_root is not None:
+            # the property page carries no image sets: open the picked sale's
+            # photo viewer while its row is in the table, and save the photo
+            # set of that sale (the house's own listing photos)
+            pid = chosen["property_id"]
+            chosen["subject_photos"] = 0
+            if run.open_viewer(pid):
+                det = run.rec.details.get(pid) or {}
+                pick_set = mapper.pick_image_set(det, date.fromisoformat(chosen["sold"]))
+                urls = (pick_set or {}).get("urls") or []
+                plan_ = [{"comp_id": "subject", "url": photos._full_url(u),
+                          "dest": f"subject/{n}.jpg"} for n, u in enumerate(urls, start=1)]
+                folder = photos_root / bp.slug(chosen["address"])
+                if plan_:
+                    got, _ = _download(page.context.request, plan_, folder / "photos", run)
+                    chosen["subject_photos"] = got
+                run.log(f"subject photos: {len(urls)} in its sale's photo set, "
+                        f"{chosen['subject_photos']} saved")
         return {"area": area["name"], "seed": area["seed"], "seed_property_id": sid,
                 "window": [lo.isoformat(), hi.isoformat()], "rows": len(rows),
                 "row_cap_reached": len(rows) >= ROW_CAP, "qualifying": listed,
@@ -1078,7 +1198,7 @@ def pilot(args) -> int:
     sel_path = root / "selection.json"
     sel = json.loads(sel_path.read_text()) if sel_path.exists() else \
         {"rule": {k: v for k, v in plan.items() if k != "areas"}, "areas": []}
-    done = {a["area"] for a in sel["areas"] if a.get("captured")}
+    done: set = set()
     with sync_playwright() as pw:
         ctx, page = _launch(pw)
         try:
@@ -1091,30 +1211,66 @@ def pilot(args) -> int:
                 if area["name"] in done or (args.only and args.only.lower()
                                             not in area["name"].lower()):
                     continue
-                t0 = time.time()
-                rec = pilot_pick(page, area, plan, root / "_select")
-                sel["areas"] = [a for a in sel["areas"] if a["area"] != area["name"]] + [rec]
-                sel_path.write_text(json.dumps(sel, indent=1, default=str))
-                ch = rec["pick"]
-                if not ch:
-                    continue
-                folder = root / bp.slug(ch["address"])
-                summary = capture_deal(page, address=ch["address"], out=folder,
-                                       premise="as_is", purpose="backtest",
-                                       effective=date.fromisoformat(ch["effective_date"]),
-                                       subject_photos=True)
-                (folder / "answer.json").write_text(json.dumps(
-                    {"price": ch["price"], "sold": ch["sold"],
-                     "property_id": ch["property_id"],
-                     "comp_id": None, "area": area["name"]}, indent=1))
-                rec.update(captured=True, folder=folder.name, capture=summary,
-                           capture_minutes=round((time.time() - t0) / 60, 1))
-                sel_path.write_text(json.dumps(sel, indent=1, default=str))
+                try:
+                    _pilot_area(page, area, plan, root, sel, sel_path, args)
+                except SecurityStop:
+                    raise
+                except Exception as e:      # a script stall: skip this house, keep the window
+                    msg = f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
+                    _say(f"PILOT: {area['name']} skipped ({msg})")
+                    try:
+                        page.screenshot(path=str(root / f"failure-{bp.slug(area['name'])}.png"))
+                    except Exception:
+                        pass
+                    prev = next((a for a in sel["areas"] if a["area"] == area["name"]), None)
+                    if prev is None:
+                        prev = {"area": area["name"]}
+                        sel["areas"].append(prev)
+                    prev["last_error"] = msg
+                    sel_path.write_text(json.dumps(sel, indent=1, default=str))
             _say("PILOT: pulls done")
             return 0
-        except CaptureError as e:
+        except SecurityStop as e:
             sel_path.write_text(json.dumps(sel, indent=1, default=str))
             print(f"capture stopped: {e}", file=sys.stderr)
             return 3
         finally:
             ctx.close()
+
+
+def _pilot_area(page, area: dict, plan: dict, root: Path, sel: dict, sel_path: Path,
+                args) -> None:
+    """One area of the pilot: a captured house only gets its own listing photos
+    if they are missing; otherwise pick by the fixed rule and capture it."""
+    from comping.backtest import pilot as bp
+    t0 = time.time()
+    prev = next((a for a in sel["areas"] if a["area"] == area["name"]), None)
+    if prev and prev.get("captured") and prev.get("pick"):
+        if any((root / prev["folder"] / "photos" / "subject").glob("*.jpg")):
+            return
+        again = pilot_pick(page, area, plan, root / "_select", photos_root=root)
+        prev["pick"]["subject_photos"] = (again["pick"] or {}).get("subject_photos")
+        prev["photos_pass_same_pick"] = ((again["pick"] or {}).get("property_id")
+                                         == prev["pick"]["property_id"])
+        prev.pop("last_error", None)
+        sel_path.write_text(json.dumps(sel, indent=1, default=str))
+        return
+    if args.action_photos:
+        return
+    rec = pilot_pick(page, area, plan, root / "_select", photos_root=root)
+    sel["areas"] = [a for a in sel["areas"] if a["area"] != area["name"]] + [rec]
+    sel_path.write_text(json.dumps(sel, indent=1, default=str))
+    ch = rec["pick"]
+    if not ch:
+        return
+    folder = root / bp.slug(ch["address"])
+    summary = capture_deal(page, address=ch["address"], out=folder, premise="as_is",
+                           purpose="backtest",
+                           effective=date.fromisoformat(ch["effective_date"]),
+                           subject_photos=True)
+    (folder / "answer.json").write_text(json.dumps(
+        {"price": ch["price"], "sold": ch["sold"], "property_id": ch["property_id"],
+         "comp_id": None, "area": area["name"]}, indent=1))
+    rec.update(captured=True, folder=folder.name, capture=summary,
+               capture_minutes=round((time.time() - t0) / 60, 1))
+    sel_path.write_text(json.dumps(sel, indent=1, default=str))

@@ -83,7 +83,7 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
                 why.append(f"x{f:g} from the wider search ({', '.join(parts)})")
         if getattr(r, "size_basis", None) == "total":
             w *= 0.9
-            why.append("x0.9 compared on total finished size (above-ground size not on record)")
+            why.append("x0.9 compared on total finished size")
         assumed = [k for k, s_, ln in (("finished basement", getattr(c, "bsmt_source", None),
                                          "bsmt_finish"),
                                         ("garage", getattr(c, "garage_source", None),
@@ -93,6 +93,10 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
             f = 0.9 ** len(assumed)
             w *= f
             why.append(f"x{f:g} {' and '.join(assumed)} not on record, assumed typical")
+        sty = next((gl for gl in r.lines if gl.line == "style"), None)
+        if sty is not None and "typical" in (gl_note := str(getattr(sty, "note", "") or "")):
+            w *= 0.9
+            why.append("x0.9 " + gl_note.split(":")[0] + "; typical difference applied")
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")

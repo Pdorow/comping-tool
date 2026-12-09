@@ -309,6 +309,29 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
                       "basis") in ("owner", "stated", "listing", "photos", "estimate", "assumed") else ""))
     diff_line("garage_stall", sc.garage_stalls, cc.garage_stalls, "garage_stall", "stall")
 
+    # house style: only when both styles are known and differ; each style's
+    # log difference from a ranch (measured per deal or typical)
+    if sc.style and cc.style and sc.style != cc.style:
+        from comping.style import LABEL
+        def _sv(s):
+            if s == "ranch":
+                return 0.0, None
+            r = rates.get(f"style:{s}")
+            return (float(r.value), r) if r is not None else (None, None)
+        vs, rs = _sv(sc.style)
+        vc, rc = _sv(cc.style)
+        if vs is None or vc is None:
+            unadjusted.append(f"style {LABEL[cc.style]} comp vs {LABEL[sc.style]} subject "
+                              "(no style figure; not adjusted)")
+        else:
+            pct = math.exp(vs - vc) - 1.0
+            typ = any(r is not None and r.source == "default" for r in (rs, rc))
+            used = "+".join(f"style:{s}" for s in (sc.style, cc.style) if s != "ranch")
+            prop("style", time_adjusted * pct,
+                 f"{LABEL[cc.style]} compared with a {LABEL[sc.style]}: {pct * 100:+.1f}% ("
+                 + ("typical difference applied" if typ else "measured in this market") + ")",
+                 used)
+
     # lot size: a log effect with caps (no credit past 2 acres or 4x the comp's
     # lot); never for condos or zero-lot-line homes. Unknown lot: no line.
     lr = _rate(rates, "lot")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import math
 import statistics
 import uuid
 from dataclasses import replace
@@ -260,6 +261,15 @@ def _default_feature_rates(deal: dict, rt, info: dict) -> None:
                                    f"{(2 ** LOT_TYPICAL_ELASTICITY - 1) * 100:.1f}% "
                                    "(typical figure, not measured in this market)"))
         info.setdefault("lines", {}).setdefault("lot", {})["source"] = "default"
+    from comping.compute.rates import STYLE_TYPICAL
+    from comping.style import LABEL
+    for k, v in STYLE_TYPICAL.items():
+        if k != "ranch" and f"style:{k}" not in have:
+            rt.rates.append(Rate(line=f"style:{k}", value=v, unit="log_vs_ranch",
+                                 source="default", level="local", is_fallback=False,
+                                 basis=f"{LABEL[k]} about {(math.exp(v) - 1) * 100:+.0f}% against "
+                                       "a ranch of the same above-ground size (typical figure, "
+                                       "not measured in this market)"))
     if all(l in have for l in PROPERTY_LINES):
         return
     level = (info.get("price_level") or {}).get("price_level")
@@ -554,8 +564,9 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     if on_tot:
         res["size_on_totals"] = [c.comp_id for c in on_tot]
         res["flags"].append(
-            f"{len(on_tot)} comp(s) compared on total finished size, because their "
-            "above-ground size is not on record: "
+            f"{len(on_tot)} comp(s) compared on total finished size (above-ground size not "
+            "on record, or a bi-level or split level, which keeps living area in the lower "
+            "level): "
             + ", ".join(f"{c.address.split(',')[0]} ({sizes.describe(c.characteristics)})"
                         for c in on_tot)
             + "; this house is compared at its above-ground size plus finished basement, "

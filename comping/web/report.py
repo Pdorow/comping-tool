@@ -23,7 +23,9 @@ LINE = {"time": "Market movement since sale", "gla": "Size", "bath_full": "Full 
         "bath_half": "Half baths", "bsmt_finish": "Finished basement",
         "garage_stall": "Garage", "cond": "Condition", "concessions": "Seller concessions",
         "conditions_of_sale": "Sale terms", "expenditures": "Repairs the buyer faced",
-        "attachment": "Attached home", "lot": "Lot size"}
+        "attachment": "Attached home", "lot": "Lot size", "style": "House style"}
+STYLE = {"ranch": "Ranch", "1.5_story": "1.5 story", "2_story": "2 story",
+         "bi_level": "Bi-level", "split_level": "Split level"}
 # feature rows of the grid: (label, adjustment-line key, how to show the fact)
 ROWS = [
     ("Size", "gla", lambda c, x: _size(c, x)),
@@ -36,6 +38,7 @@ ROWS = [
                                  if c.get("lot_acres") else "–")),
     ("Year built", None, lambda c, x: _n(c.get("year_built"), plain=True)),
     ("Kind of home", "attachment", lambda c, x: KIND.get(c.get("attachment") or "", "–")),
+    ("Style", "style", lambda c, x: STYLE.get(c.get("style") or "", "–")),
     ("Condition", "cond", lambda c, x: COND.get(x.get("condition") or "", "–")),
 ]
 PER_PAGE = 3
@@ -259,7 +262,7 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
     f, rec = payload.get("facts") or {}, (payload.get("subject") or {}).get("characteristics") or {}
     sch = {**rec, **{k: v for k, v in f.items() if v not in (None, "") and k in rec or
                      k in ("gla_sf", "beds", "baths_full", "baths_half", "bsmt_finished_sf",
-                           "garage_stalls", "garage_type", "year_built", "attachment")
+                           "garage_stalls", "garage_type", "year_built", "attachment", "style")
                      and v not in (None, "")}}
     premise = out.get("premise") or payload.get("premise")
     target = f.get("target_condition") or (payload.get("subject") or {}).get("target_condition")

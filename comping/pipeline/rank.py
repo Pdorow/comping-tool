@@ -16,6 +16,8 @@ comp ranked where it did:
   (FIRST ADDITION TO FOXMOOR HILLS / FOXMOOR HILLS) +1.5, the same street +1,
   within 0.25 mi +1, built within 10 years of the subject +1 (more than 20
   years apart -1.5), a lot within 1.5x +0.5 (more than 2.5x apart -1)
+- house style (comping.style) the same as the subject's +1, a different
+  known style -1; unknown is neutral
 - a condition known only from the assessor card or assumed typical counts a
   quarter as much (it must not outrank where, how big and how old a comp is);
   photo ratings, Paul's ratings and listing text keep their full influence
@@ -79,6 +81,9 @@ def neighborhood_parts(comp: Comp, subject: Subject, premise: str) -> dict:
             parts["same_era"] = 1.0
         elif gap > ERA_FAR:
             parts["different_era"] = -1.5
+    if sch.style and cch.style:          # unknown style is neutral
+        parts["same_style" if sch.style == cch.style else "different_style"] = (
+            1.0 if sch.style == cch.style else -1.0)
     if (sch.lot_acres and cch.lot_acres and sch.attachment != "condo"
             and cch.attachment != "condo"):
         r = max(sch.lot_acres, cch.lot_acres) / min(sch.lot_acres, cch.lot_acres)

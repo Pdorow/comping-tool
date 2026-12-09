@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from comping.attachment import classify as classify_attachment, is_condo_twin
 from comping import sizes
+from comping import style as house_style
 from comping.models import Characteristics, Comp, Subject
 
 CENTRAL = ZoneInfo("America/Chicago")
@@ -144,19 +145,6 @@ def _garage(row: dict, detail: dict) -> tuple[Optional[int], Optional[str]]:
     return None, gtype
 
 
-def _style(raw: Optional[str]) -> Optional[str]:
-    if not raw:
-        return None
-    s = str(raw).lower()
-    if "ranch" in s:
-        return "ranch"
-    if "split" in s:
-        return "split_level"
-    if re.search(r"two|2[\s-]*story|2 sty", s):
-        return "two_story"
-    return re.sub(r"[^a-z0-9]+", "_", s).strip("_") or None
-
-
 _WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4}
 _CAR_GARAGE = re.compile(r"\b(\d|one|two|three|four)(?:\.5)?[\s-]*(?:\+\s*)?car\b"
                          r"([^.]{0,30}?)garage", re.I)
@@ -205,8 +193,9 @@ def characteristics_from(row: Optional[dict], detail: Optional[dict]) -> Charact
         tot = sq if sq and sq > liv * sizes.MLS_OVER else None
     else:       # an MLS size alone: its basis is settled per market (build_deal)
         gla, basis, tot = sq, ("mls" if sq else None), None
+    sty, sty_src = house_style.style_of(detail=detail, row=row)
     return Characteristics(
-        gla_sf=gla, gla_basis=basis, total_finished_sf=tot,
+        gla_sf=gla, gla_basis=basis, total_finished_sf=tot, style=sty, style_source=sty_src,
         beds=int(beds) if beds is not None else None,
         baths_full=full, baths_half=half,
         bsmt_total_sf=_num(_first(detail.get("basementSquareFeet"), row.get("basementSquareFeet"))),
@@ -214,7 +203,6 @@ def characteristics_from(row: Optional[dict], detail: Optional[dict]) -> Charact
         garage_stalls=stalls, garage_type=gtype,
         lot_acres=lot_ac,
         year_built=int(yb) if yb is not None else None,
-        style=_style(detail.get("constructionStyle")),
     )
 
 
@@ -256,6 +244,11 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
         if out.get(k) is not None:
             out[k] = int(out[k])
     merged = Characteristics(**{**ch.__dict__, **{k: out.get(k) for k in MERGE_FACTS}})
+    if a:
+        sty, sty_src = house_style.style_of(rec=rec, detail=detail, row=row)
+        if sty:
+            merged.style, merged.style_source = sty, sty_src
+            src["style"] = ASSESSOR_SOURCE if sty_src.startswith("assessor") else sty_src
     if src.get("gla_sf") == ASSESSOR_SOURCE and merged.gla_sf is not None:
         # the assessor's size: above grade, unless it is the same figure as an
         # MLS size whose basis is not settled (then it shares that basis)
@@ -882,7 +875,7 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
             ch = c.characteristics
             out.append({"date": c.closing_date.isoformat(), "price": c.sale_price,
                         "gla_sf": ch.gla_sf, "gla_basis": ch.gla_basis,
-                        "total_finished_sf": ch.total_finished_sf,
+                        "total_finished_sf": ch.total_finished_sf, "style": ch.style,
                         "beds": ch.beds, "baths_full": ch.baths_full,
                         "baths_half": ch.baths_half, "garage_stalls": ch.garage_stalls,
                         "bsmt_finished_sf": ch.bsmt_finished_sf, "condition": None,
@@ -1136,6 +1129,10 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     for k, v in (notes if isinstance(notes, dict) else {}).items():
         fact_sources[k] = f"user (--extra): {v}"
     diffs = []
+    if isinstance(xch, dict) and xch.get("style") in house_style.STYLES:
+        xch["style_source"] = "your entry"
+    elif isinstance(xch, dict):
+        xch.pop("style", None)                     # not one of the plain choices
     if isinstance(xch, dict):      # merge, so PropStream's other facts are kept
         for k, v in xch.items():
             if a_src.get(k) == ASSESSOR_SOURCE and subj["characteristics"].get(k) != v:

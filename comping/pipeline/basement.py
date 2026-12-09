@@ -106,8 +106,8 @@ def read_listing(remarks: Optional[str], gla: Optional[float] = None) -> Optiona
 
 
 def stories(style: Optional[str]) -> float:
-    s = (style or "").lower()
-    if re.search(r"\b(?:1\.5|1 1/2|one and a half|story and a half|cape)\b", s):
+    s = (style or "").lower().replace("_", " ")
+    if re.search(r"(?:\b|^)(?:1\.5|1 1/2|one and a half|story and a half|cape)\b", s):
         return 1.5
     if re.search(r"\b(?:2|two)[- ]?(?:story|stories|sty)\b|\bcolonial\b|\b2\.0\b", s):
         return 2.0

@@ -78,7 +78,6 @@ class Characteristics(_Base):
     garage_type: Optional[str] = None      # attached / detached / built_in / none
     lot_acres: Optional[float] = None
     year_built: Optional[int] = None
-    style: Optional[str] = None            # ranch / two_story / split_level / ...
     quality: Optional[str] = None          # Q1-Q6
     attachment: Optional[str] = None       # detached / zero_lot_line / condo / unknown
     condo_twin: Optional[bool] = None      # a condo-platted twin home (support only)
@@ -87,6 +86,8 @@ class Characteristics(_Base):
     # whose basis is not settled yet (treated as above-grade)
     gla_basis: Optional[str] = None
     total_finished_sf: Optional[float] = None   # above-grade + finished lower level
+    style: Optional[str] = None            # comping.style: ranch | 1.5_story | 2_story | bi_level | split_level
+    style_source: Optional[str] = None
 
 
 @dataclass

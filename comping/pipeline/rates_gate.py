@@ -432,6 +432,24 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
         lview["why_not_derived"] = lot.get("reason") or why_not(None)
     info["lines"]["lot"] = lview
 
+    if fit_sales:
+        from comping.compute.rates import style_effects
+        from comping.style import LABEL
+        se_ = style_effects(fit_sales, effective_date=effective_date,
+                            time_rate_pct_per_month=tr)
+        info["style"] = se_
+        for k, v in se_["styles"].items():
+            rates.append(Rate(line=f"style:{k}", value=float(v["value"]), unit="log_vs_ranch",
+                              source="derived", level="local", n=v["n"] + v["n_ranch"],
+                              method="ols ln(price) ~ ln(above-ground size) + ln(lot) + "
+                                     "year built + style",
+                              basis=(f"{LABEL[k]} vs ranch measured from {v['n']} {LABEL[k]} and "
+                                     f"{v['n_ranch']} ranch sales: {v['raw'] * 100:+.1f}% to "
+                                     f"within about {v['se'] * 100:.1f}%; counted as "
+                                     f"{v['value'] * 100:+.1f}% after allowing for that "
+                                     "uncertainty"),
+                              is_fallback=False))
+
     Lc = flines.get("condition")
     cview = _line_view("condition", Lc) if Lc else {}
     cview["steps"] = {}

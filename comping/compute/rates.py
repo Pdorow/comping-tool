@@ -923,3 +923,66 @@ def lot_factor(subject_acres, comp_acres) -> Optional[float]:
     if max(s, c) / min(s, c) < LOT_MIN_RATIO:
         return None
     return math.log(s / c)
+
+
+# ------------------------------------------------------------ house style
+
+# Typical worth of each style against a ranch of the same above-ground size
+# (log difference), used when this market's sales cannot measure it. Chosen
+# conservatively, at the small end of what is usually seen: buyers pay more
+# per above-ground sq ft for one-level living. In the saved Sun Prairie sales a
+# 2 story sold about 11% below a 1 story of the same above-ground size, lot,
+# age and date (95% range -16% to -5%), so -5% is the near end of that.
+STYLE_TYPICAL = {"ranch": 0.0, "1.5_story": -0.05, "2_story": -0.05,
+                 "bi_level": -0.05, "split_level": -0.03}
+STYLE_PRIOR_SD = 0.04       # measured effects are pulled toward the typical figure
+STYLE_MIN_GROUP = 15        # sales of a style (and of ranches) needed to measure it
+STYLE_BOUNDS = (-0.15, 0.05)
+
+
+def style_effects(sales: list[dict], *, effective_date=None,
+                  time_rate_pct_per_month: float = 0.0) -> dict:
+    """Each style's log price difference from a ranch, measured from area sales
+    with a known style: ln(time-adjusted price) ~ ln(above-ground size) + ln(lot)
+    + year built + one indicator per style with at least STYLE_MIN_GROUP sales
+    (ranches too). Each measured figure is pulled toward the typical one by its
+    own uncertainty: typical + (raw - typical) * prior^2 / (prior^2 + se^2).
+    Returns {style: {raw, se, n, value}} for the styles measured, plus "n" and
+    "reason" when nothing could be measured."""
+    rows = [(p, g, s) for p, g, s in time_adjusted_sales(
+        sales, effective_date=effective_date, time_rate_pct_per_month=time_rate_pct_per_month)
+        if s.get("style") in STYLE_TYPICAL and s.get("gla_basis") != "total"
+        and _num(s.get("lot_acres")) and _num(s.get("year_built"))]
+    counts: dict = {}
+    for _, _, s in rows:
+        counts[s["style"]] = counts.get(s["style"], 0) + 1
+    out: dict = {"counts": counts, "styles": {}}
+    if counts.get("ranch", 0) < STYLE_MIN_GROUP:
+        out["reason"] = (f"only {counts.get('ranch', 0)} ranch sales with a known style "
+                         f"(< {STYLE_MIN_GROUP}) to measure against")
+        return out
+    groups = [k for k, v in counts.items() if k != "ranch" and v >= STYLE_MIN_GROUP]
+    if not groups:
+        out["reason"] = f"no other style has {STYLE_MIN_GROUP} sales with a known style"
+        return out
+    rows = [r for r in rows if r[2]["style"] in groups or r[2]["style"] == "ranch"]
+    X = np.column_stack([np.ones(len(rows)),
+                         [math.log(g) for _, g, _ in rows],
+                         [math.log(float(s["lot_acres"])) for _, _, s in rows],
+                         [float(s["year_built"]) for _, _, s in rows]]
+                        + [[1.0 if s["style"] == k else 0.0 for _, _, s in rows] for k in groups])
+    y = np.asarray([math.log(p) for p, _, _ in rows])
+    if len(rows) <= X.shape[1] + 5:
+        out["reason"] = "too few sales for the style model"
+        return out
+    beta, se, _ = _ols(X, y)
+    out["n"] = len(rows)
+    for i, k in enumerate(groups):
+        b, sb = float(beta[4 + i]), float(se[4 + i])
+        if not math.isfinite(sb) or sb <= 0:
+            continue
+        typ = STYLE_TYPICAL[k]
+        v = typ + (b - typ) * STYLE_PRIOR_SD ** 2 / (STYLE_PRIOR_SD ** 2 + sb ** 2)
+        out["styles"][k] = {"raw": b, "se": sb, "n": counts[k], "n_ranch": counts["ranch"],
+                            "value": min(max(v, STYLE_BOUNDS[0]), STYLE_BOUNDS[1])}
+    return out

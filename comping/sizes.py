@@ -47,9 +47,14 @@ def pair(sch, cch) -> tuple[Optional[float], Optional[float], Optional[str]]:
     """(subject size, comp size, basis) on one basis; basis None when the
     comp's size cannot be put on the subject's basis (size unknown)."""
     a_s, a_c = above(sch), above(cch)
+    t_s, t_c = total(sch), total(cch)
+    lower = {"bi_level", "split_level"} & {getattr(sch, "style", None), getattr(cch, "style", None)}
+    if lower and t_s is not None and t_c is not None:
+        # a bi-level or split carries much of its living area in the lower
+        # level: its above-ground size undersells it, so compare totals
+        return t_s, t_c, TOTAL
     if a_s is not None and a_c is not None:
         return a_s, a_c, ABOVE
-    t_s, t_c = total(sch), total(cch)
     if t_s is not None and t_c is not None:
         return t_s, t_c, TOTAL
     return (a_s if a_s is not None else t_s), None, None

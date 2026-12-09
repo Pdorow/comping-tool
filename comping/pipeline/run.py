@@ -250,8 +250,16 @@ DEFAULT_BSMT_SHARE_OF_GLA = 0.5       # finished basement at about half the abov
 
 
 def _default_feature_rates(deal: dict, rt, info: dict) -> None:
+    from comping.compute.rates import LOT_TYPICAL_ELASTICITY
     from comping.pipeline.rates_gate import dollar_unit
     have = {r.line for r in rt.rates}
+    if "lot" not in have:
+        rt.rates.append(Rate(line="lot", value=LOT_TYPICAL_ELASTICITY, unit="elasticity",
+                             source="default", level="local", is_fallback=False,
+                             basis=f"doubling the lot adds about "
+                                   f"{(2 ** LOT_TYPICAL_ELASTICITY - 1) * 100:.1f}% "
+                                   "(typical figure, not measured in this market)"))
+        info.setdefault("lines", {}).setdefault("lot", {})["source"] = "default"
     if all(l in have for l in PROPERTY_LINES):
         return
     level = (info.get("price_level") or {}).get("price_level")
@@ -477,6 +485,9 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             eligible = [c for c in eligible if c.comp_id not in ids]
             res["notes"].append(f"{len(others)} {('detached' if sa == 'zero_lot_line' else 'zero-lot-line')} "
                                 f"comp(s) kept as context only: no measured attachment rate")
+    from comping.pipeline.rank import neighborhood_parts
+    for c in eligible:
+        c.neighborhood = neighborhood_parts(c, subject, premise)
     ranked = rank(eligible, subject, premise, eff, unadj)
     res["scores"] = {c.comp_id: s for c, s in ranked}
     res["score_parts"] = {c.comp_id: score_comp(c, subject, premise, eff, unadj)[1]
@@ -1358,7 +1369,13 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
 
             pick = [c for c in pool if c.comp_id not in have and c.closing_date
                     and months_between(c.closing_date, eff) <= months and fits(c)]
-            pick.sort(key=lambda c: (c.distance_mi if c.distance_mi is not None else 99, gap(c)))
+            def nb(c: Comp) -> float:      # same neighborhood first, then the nearest
+                from comping.pipeline.rank import neighborhood_parts
+                return (2.0 if c.same_subdivision else 0.0) + sum(
+                    neighborhood_parts(c, subject, premise).values())
+
+            pick.sort(key=lambda c: (-nb(c), c.distance_mi if c.distance_mi is not None else 99,
+                                     gap(c)))
             pick = pick[:max(0, RESERVE_MAX - len(added))]
             if not pick:
                 continue

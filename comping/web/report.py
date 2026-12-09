@@ -23,7 +23,7 @@ LINE = {"time": "Market movement since sale", "gla": "Size", "bath_full": "Full 
         "bath_half": "Half baths", "bsmt_finish": "Finished basement",
         "garage_stall": "Garage", "cond": "Condition", "concessions": "Seller concessions",
         "conditions_of_sale": "Sale terms", "expenditures": "Repairs the buyer faced",
-        "attachment": "Attached home"}
+        "attachment": "Attached home", "lot": "Lot size"}
 # feature rows of the grid: (label, adjustment-line key, how to show the fact)
 ROWS = [
     ("Size", "gla", lambda c, x: _size(c, x)),
@@ -32,6 +32,8 @@ ROWS = [
     ("Half baths", "bath_half", lambda c, x: _n(c.get("baths_half"))),
     ("Finished basement", "bsmt_finish", lambda c, x: _bsmt(c, x)),
     ("Garage", "garage_stall", lambda c, x: _garage(c, x)),
+    ("Lot", "lot", lambda c, x: (f"{float(c['lot_acres']):.2f} acres"
+                                 if c.get("lot_acres") else "–")),
     ("Year built", None, lambda c, x: _n(c.get("year_built"), plain=True)),
     ("Kind of home", "attachment", lambda c, x: KIND.get(c.get("attachment") or "", "–")),
     ("Condition", "cond", lambda c, x: COND.get(x.get("condition") or "", "–")),

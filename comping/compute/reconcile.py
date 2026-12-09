@@ -96,6 +96,13 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")
+        nb = getattr(c, "neighborhood", None) or {}
+        if nb.get("related_plat"):
+            w *= 1.1
+            why.append("x1.1 same neighborhood (another addition of the subdivision)")
+        if nb.get("different_era"):
+            w *= 0.9
+            why.append("x0.9 built in a clearly different era")
         raw[r.comp_id] = w
         reasons[r.comp_id] = "; ".join(why)
     total = sum(raw.values())

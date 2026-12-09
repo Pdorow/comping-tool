@@ -411,6 +411,27 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
             view["why_not_derived"] = why_not(L)
         info["lines"][line] = view
 
+    lot = (fr or {}).get("lot") or {}
+    lview = {k: lot.get(k) for k in ("raw", "se", "elasticity", "n", "reason", "check",
+                                     "weak_support", "observed_range")}
+    if lot.get("usable"):
+        rates.append(Rate(line="lot", value=float(lot["elasticity"]), unit="elasticity",
+                          source="derived", level="local", n=lot["n"], method=fr["method"],
+                          basis=(f"lot-size effect measured from {lot['n']} area sales "
+                                 f"({lot['raw']:+.3f} to within about {lot['se']:.3f}); "
+                                 f"counted as {lot['elasticity']:.3f} after allowing for that "
+                                 "uncertainty and for location riding along with lot size "
+                                 "(at most 0.08): doubling the lot adds about "
+                                 f"{(2 ** lot['elasticity'] - 1) * 100:.1f}%"
+                                 + ("; grouped check disagrees (weak support)"
+                                    if lot.get("weak_support") else "")),
+                          is_fallback=False))
+        lview["source"] = "derived"
+    else:
+        lview["source"] = "missing"
+        lview["why_not_derived"] = lot.get("reason") or why_not(None)
+    info["lines"]["lot"] = lview
+
     Lc = flines.get("condition")
     cview = _line_view("condition", Lc) if Lc else {}
     cview["steps"] = {}

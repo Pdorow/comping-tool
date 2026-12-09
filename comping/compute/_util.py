@@ -13,6 +13,7 @@ EXPECTED_UNITS: dict[str, tuple[str, ...]] = {
     "bath_half": ("usd",),
     "garage_stall": ("usd",),
     "attached": ("usd",),
+    "lot": ("elasticity",),        # ln-lot elasticity: % change per ln(lot ratio)
 }
 CONDITION_STEP_UNITS = ("usd", "pct")
 

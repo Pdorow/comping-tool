@@ -794,6 +794,8 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
         L["usable"] = not why
         L["reason"] = "; ".join(why)
 
+    res["lot"] = lot_measure(regs, beta, se, used, val, gla_ok, min_n)
+
     # side fits for lines kept out of the main model (too few on one side):
     # same rows and regressors plus the line, reported for information only
     for c in diagnostic:
@@ -848,3 +850,76 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
                 L["weak_support"] = True
                 L["check_note"] = "; ".join(x for x in (L.get("check_note"), trim["note"]) if x)
     return res
+
+
+# ------------------------------------------------------------ lot size
+
+# A lot elasticity measured from sales also carries location (bigger lots sit
+# in pricier areas): Sun Prairie measures +0.40, Sheboygan +0.25, far beyond
+# what an extra half acre fetches inside one neighborhood. So the measured
+# figure is shrunk hard and capped: it can lower the typical figure, and raise
+# it only up to 0.08 (doubling the lot: about +5.7%).
+LOT_PRIOR_SD = 0.04
+LOT_MAX_ELASTICITY = 0.08
+LOT_MAX_PCT = 0.06         # a lot line never moves a comp more than 6%
+LOT_TYPICAL_ELASTICITY = 0.05   # doubling the lot: about +3.5% (best effort, labelled typical)
+LOT_CAP_ACRES = 2.0        # no credit for land past 2 acres
+LOT_MAX_RATIO = 3.0        # nor past 3x the comp's lot (diminishing returns)
+LOT_MIN_RATIO = 1.15       # lots within 15% of each other: no line
+
+
+def lot_measure(regs: list, beta, se, used: list, val, gla_ok: bool, min_n: int) -> dict:
+    """The lot-size elasticity from the main log-price model (ln(lot) is one of
+    its controls), shrunk toward zero by its own uncertainty the way the trend
+    is: e * prior^2 / (prior^2 + se^2), so a loosely measured effect counts for
+    little instead of switching on or off at |t| = 2. A grouped check (median
+    model-free price per sq ft of the larger half of lots against the smaller
+    half) marks weak support. usable False when it cannot be measured."""
+    out = {"usable": False, "elasticity": None, "raw": None, "se": None, "n": len(used),
+           "reason": "", "check": None, "weak_support": False, "observed_range": None}
+    if "lot_acres" not in regs:
+        out["reason"] = "lot size not known on enough area sales to measure"
+        return out
+    i = regs.index("lot_acres")
+    b, sb = float(beta[1 + i]), float(se[1 + i])
+    lots = sorted(math.exp(val(s, "lot_acres")) for _, _, s in used)
+    out.update(raw=b, se=sb if math.isfinite(sb) else None,
+               observed_range=[round(lots[0], 3), round(lots[-1], 3)])
+    if not gla_ok:
+        out["reason"] = "model not used (GLA wrong sign)"
+        return out
+    if len(used) < min_n:
+        out["reason"] = f"n={len(used)} < min_n={min_n}"
+        return out
+    if b <= 0 or not math.isfinite(sb) or sb <= 0:
+        out["reason"] = f"no positive lot effect measured (elasticity {b:+.3f})"
+        return out
+    k = LOT_PRIOR_SD ** 2 / (LOT_PRIOR_SD ** 2 + sb ** 2)
+    out["elasticity"] = min(b * k, LOT_MAX_ELASTICITY)
+    out["usable"] = True
+    # grouped check: larger half of lots vs smaller half, ln($/sf) difference per
+    # ln(lot) difference (size-neutral, model-free)
+    med = lots[len(lots) // 2]
+    big = [(p / g, math.exp(val(s, "lot_acres"))) for p, g, s in used if math.exp(val(s, "lot_acres")) > med]
+    small = [(p / g, math.exp(val(s, "lot_acres"))) for p, g, s in used if math.exp(val(s, "lot_acres")) <= med]
+    if len(big) >= 10 and len(small) >= 10:
+        dl = math.log(float(np.median([l for _, l in big])) / float(np.median([l for _, l in small])))
+        dp = math.log(float(np.median([x for x, _ in big])) / float(np.median([x for x, _ in small])))
+        chk = dp / dl if dl > 0 else None
+        out["check"] = chk
+        if chk is None or chk <= 0 or not (0.5 <= out["elasticity"] / chk <= 2.0):
+            out["weak_support"] = True
+    return out
+
+
+def lot_factor(subject_acres, comp_acres) -> Optional[float]:
+    """ln(subject lot / comp lot) after the caps (2 acres, 4x either way); None
+    when either is unknown or the lots are within 15% of each other."""
+    s, c = _num(subject_acres), _num(comp_acres)
+    if not s or not c or s <= 0 or c <= 0:
+        return None
+    s, c = min(s, LOT_CAP_ACRES), min(c, LOT_CAP_ACRES)
+    s = min(max(s, c / LOT_MAX_RATIO), c * LOT_MAX_RATIO)
+    if max(s, c) / min(s, c) < LOT_MIN_RATIO:
+        return None
+    return math.log(s / c)

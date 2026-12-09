@@ -22,7 +22,7 @@ LINE = {"gla": "size", "gla_sf": "size", "bath_full": "full baths", "baths_full"
         "bsmt_finished_sf": "finished basement", "finished basement sf": "finished basement",
         "garage_stall": "garage stalls", "garage_stalls": "garage stall count", "garage": "garage",
         "garage stalls": "garage stalls", "time": "the market trend", "condition": "condition",
-        "attached": "twin home vs detached", "attachment": "kind of home", "baths": "baths",
+        "attached": "twin home vs detached", "lot": "lot size", "attachment": "kind of home", "baths": "baths",
         "beds": "bedrooms", "year_built": "year built", "garage_type": "garage type",
         "lot_acres": "lot size", "concessions": "seller concessions", "post_rehab": "after-repair facts",
         "rehab_scope": "rehab scope", "target_condition": "finished condition"}

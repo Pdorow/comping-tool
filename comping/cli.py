@@ -11,6 +11,7 @@
   comping capture login
   comping capture deal --address "866 Steven St, Sun Prairie, WI" --out deals/<slug>
   comping capture rebuild --out deals/<slug> --premise arv --extra x.yaml [--municipality Elkhorn]
+  comping backtest-pilot capture|run [--plan pulls/backtest-pilot.yaml] [--out backtest/pilot]
   comping capture twins --anchors pulls/twins-elkhorn.yaml --out deals/<slug>
       [--premise as_is|arv] [--purpose offer] [--extra extra.yaml] [--max-candidates 20]
 
@@ -183,6 +184,31 @@ def cmd_capture(args) -> int:
     return runner.deal(args)
 
 
+def cmd_pilot(args) -> int:
+    """Back-test pilot: capture (PropStream window, fixed pick rule) or run
+    (hidden-answer valuation of each captured house, compared with its sale)."""
+    from comping.backtest import pilot as bp
+    root = Path(args.out)
+    if args.action == "capture":
+        try:
+            from comping.propstream import runner
+        except ImportError as e:
+            print(f"capture needs the browser extra: pip install -e '.[browser]' ({e})",
+                  file=sys.stderr)
+            return 1
+        return runner.pilot(args)
+    store = _store()
+    rows = []
+    for f in sorted(root.glob("*/answer.json")):
+        if args.only and args.only.lower() not in f.parent.name:
+            continue
+        res = bp.run_house(f.parent, store, rate=not args.no_rate)
+        rows.append({k: res.get(k) for k in ("address", "price", "point", "low", "high",
+                                             "grade", "miss_pct", "inside_range", "status")})
+    print(json.dumps(rows, indent=1, default=str))
+    return 0
+
+
 def cmd_ui(args) -> int:
     from comping.web.server import serve
     return serve(args.port, open_browser=not args.no_open, deals_dir=args.deals)
@@ -241,6 +267,13 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--municipality", help="force an Accurate Appraisal municipality, e.g. Elkhorn "
                     "(default: source chosen from each property's city)")
     cp.set_defaults(fn=cmd_capture)
+    bp = sub.add_parser("backtest-pilot", help="back-test pilot: capture sold houses, run hidden")
+    bp.add_argument("action", choices=["capture", "run"])
+    bp.add_argument("--plan", default="pulls/backtest-pilot.yaml")
+    bp.add_argument("--out", default="backtest/pilot")
+    bp.add_argument("--only", help="one area (capture) or folder name part (run)")
+    bp.add_argument("--no-rate", action="store_true", help="no photo rating calls")
+    bp.set_defaults(fn=cmd_pilot)
     return p
 
 

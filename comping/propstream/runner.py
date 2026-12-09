@@ -713,7 +713,7 @@ def split_window(lo: date, hi: date) -> tuple[tuple[date, date], tuple[date, dat
 def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
                  purpose: str = "offer", extra: Optional[dict] = None,
                  max_candidates: int = 20, effective: Optional[date] = None,
-                 download_photos: bool = True) -> dict:
+                 download_photos: bool = True, subject_photos: bool = False) -> dict:
     """Drive an already open, signed-in page. Writes capture.json and deal.json
     to out and returns a summary dict."""
     out.mkdir(parents=True, exist_ok=True)
@@ -831,6 +831,14 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
     got = failed = planned = 0
     if download_photos:
         plan = photos.download_plan(capd, mapper.sale_matches(capd, sid))
+        if subject_photos:      # back-test: the subject's own sale listing photos
+            sdet = run.rec.details.get(sid) or {}
+            chosen = mapper.pick_image_set(sdet, mapper._row_date(sdet))
+            for n, url in enumerate((chosen or {}).get("urls") or [], start=1):
+                plan.append({"comp_id": "subject", "url": photos._full_url(url),
+                             "dest": f"subject/{n}.jpg"})
+            run.log(f"subject photos: {len((chosen or {}).get('urls') or [])} from its "
+                    "sale listing" if chosen else "subject photos: no qualifying set")
         planned = len(plan)
         run.log(f"photo plan: {planned} images from qualifying image sets")
         if plan:
@@ -1018,6 +1026,94 @@ def deal(args) -> int:
                          max_candidates=args.max_candidates)
             return 0
         except CaptureError as e:
+            print(f"capture stopped: {e}", file=sys.stderr)
+            return 3
+        finally:
+            ctx.close()
+
+
+# --------------------------------------------------- back-test pilot (sold houses)
+
+def pilot_pick(page, area: dict, plan: dict, out: Path) -> dict:
+    """From the area's seed address, pull its sold comparables in the window
+    and pick the Nth qualifying sale (comping.backtest.pilot.pick). Returns the
+    selection record (rule, seed, qualifying list, pick)."""
+    from comping.backtest import pilot as bp
+    today = date.fromisoformat(str(plan.get("pick_date") or date.today()))
+    lo, hi = bp.window(plan, today)
+    run = Runner(page, out)
+    try:
+        run.open_search()
+        sid = run.search_address(area["seed"])
+        run.open_comparables_tab()
+        run.set_data_set_both()
+        sq = plan.get("sqft") or [600, 4000]
+        rows = run.apply_filters(filter_values(lo, hi, (int(sq[0]), int(sq[1])),
+                                               float(plan.get("miles") or 1.0)),
+                                 f"pilot {area['name']} {lo}..{hi}")
+        chosen, listed = bp.pick(rows, area, int(plan.get("nth") or 7), lo, hi, sid)
+        run.log(f"pilot {area['name']}: {len(sold_sales(rows, sid))} sold rows, "
+                f"{len(listed)} qualify; pick: {chosen['address'] if chosen else 'none'}")
+        return {"area": area["name"], "seed": area["seed"], "seed_property_id": sid,
+                "window": [lo.isoformat(), hi.isoformat()], "rows": len(rows),
+                "row_cap_reached": len(rows) >= ROW_CAP, "qualifying": listed,
+                "nth": int(plan.get("nth") or 7), "pick": chosen}
+    finally:
+        try:
+            page.remove_listener("response", run._on_response)
+        except Exception:
+            pass
+
+
+def pilot(args) -> int:
+    """comping backtest-pilot capture: one browser session; per area pick the
+    sold house by the fixed rule, then capture it as of its effective date
+    (closing date minus 30 days) with its own listing photos. Writes
+    <root>/selection.json and <root>/<slug>/{capture,deal,answer}.json."""
+    from playwright.sync_api import sync_playwright
+    from comping.backtest import pilot as bp
+    plan = bp.load_plan(Path(args.plan))
+    root = Path(args.out)
+    root.mkdir(parents=True, exist_ok=True)
+    sel_path = root / "selection.json"
+    sel = json.loads(sel_path.read_text()) if sel_path.exists() else \
+        {"rule": {k: v for k, v in plan.items() if k != "areas"}, "areas": []}
+    done = {a["area"] for a in sel["areas"] if a.get("captured")}
+    with sync_playwright() as pw:
+        ctx, page = _launch(pw)
+        try:
+            if not wait_for_signin(page):
+                print("capture stopped: nobody signed in to PropStream within "
+                      f"{LOGIN_WAIT_S // 60} minutes", file=sys.stderr)
+                return 2
+            _say("PILOT: signed in")
+            for area in plan["areas"]:
+                if area["name"] in done or (args.only and args.only.lower()
+                                            not in area["name"].lower()):
+                    continue
+                t0 = time.time()
+                rec = pilot_pick(page, area, plan, root / "_select")
+                sel["areas"] = [a for a in sel["areas"] if a["area"] != area["name"]] + [rec]
+                sel_path.write_text(json.dumps(sel, indent=1, default=str))
+                ch = rec["pick"]
+                if not ch:
+                    continue
+                folder = root / bp.slug(ch["address"])
+                summary = capture_deal(page, address=ch["address"], out=folder,
+                                       premise="as_is", purpose="backtest",
+                                       effective=date.fromisoformat(ch["effective_date"]),
+                                       subject_photos=True)
+                (folder / "answer.json").write_text(json.dumps(
+                    {"price": ch["price"], "sold": ch["sold"],
+                     "property_id": ch["property_id"],
+                     "comp_id": None, "area": area["name"]}, indent=1))
+                rec.update(captured=True, folder=folder.name, capture=summary,
+                           capture_minutes=round((time.time() - t0) / 60, 1))
+                sel_path.write_text(json.dumps(sel, indent=1, default=str))
+            _say("PILOT: pulls done")
+            return 0
+        except CaptureError as e:
+            sel_path.write_text(json.dumps(sel, indent=1, default=str))
             print(f"capture stopped: {e}", file=sys.stderr)
             return 3
         finally:

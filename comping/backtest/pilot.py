@@ -1,0 +1,221 @@
+"""Back-test pilot: a few sold houses valued with their answer hidden.
+
+Selection is a fixed rule written down before any value is seen
+(backtest/pilot/plan.yaml): per area, the sold sales around a seed address in
+a date window, filtered (price band, ordinary arms-length single-family sale,
+the area's towns, not a house already used for tuning), sorted newest first,
+and the Nth taken. The run (run_house) hides the answer (harness.prepare_holdout),
+rates the subject's own listing photos for its condition when the set
+qualifies, values it in best-effort mode and compares with the sold price.
+
+No owner or seller names are read or written.
+"""
+from __future__ import annotations
+
+import json
+import time
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Callable, Optional
+
+import yaml
+
+from comping.backtest.harness import effective_of, prepare_holdout, scrub_prices
+from comping.propstream import mapper
+
+# the six houses used for tuning: never picked
+TUNED = ("437 patricia st", "866 steven st", "1721 elm ave", "210 remer rd",
+         "3457 whytecliff way", "3510 whytecliff way")
+
+
+def load_plan(path: Path) -> dict:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    for a in data.get("areas") or []:
+        a["towns"] = [str(t).lower() for t in a.get("towns") or []]
+    return data
+
+
+def window(plan: dict, today: date) -> tuple[date, date]:
+    """(oldest, newest) sale date: sold 2 to 8 months before today."""
+    lo = today - timedelta(days=round(30.44 * float(plan.get("months_max", 8))))
+    hi = today - timedelta(days=round(30.44 * float(plan.get("months_min", 2))))
+    return lo, hi
+
+
+def _street(r: dict) -> str:
+    a = r.get("address") if isinstance(r.get("address"), dict) else {}
+    return str(r.get("streetAddress") or a.get("streetAddress") or "").strip()
+
+
+def _city(r: dict) -> str:
+    a = r.get("address") if isinstance(r.get("address"), dict) else {}
+    return str(r.get("cityName") or a.get("cityName") or "").strip()
+
+
+def why_not(r: dict, area: dict, lo: date, hi: date) -> Optional[str]:
+    """None when the sold row meets the area's filters, else the reason."""
+    st = _street(r).lower()
+    if not st:
+        return "no street address"
+    if any(st.startswith(t) for t in TUNED):
+        return "used for tuning"
+    if area.get("towns") and _city(r).lower() not in area["towns"]:
+        return f"outside the area ({_city(r) or 'no city'})"
+    c = mapper.comp_from(r, None)
+    if c is None:
+        return "no honest price or sale date"
+    if not (lo <= c.closing_date <= hi):
+        return "sold outside the window"
+    p0, p1 = area.get("price") or (200000, 500000)
+    if not (p0 <= float(c.sale_price) <= p1):
+        return "price outside the band"
+    if mapper.is_same_kind(r, None, "house") is False:
+        return "not single-family"
+    if c.sale_type != "arms_length":
+        return f"not arm's length ({c.sale_type})"
+    if c.multi_parcel:
+        return "multi-parcel"
+    units = mapper._num(r.get("residentialUnits"))
+    if units is not None and units > 1:
+        return "more than one unit"
+    if r.get("multiParcel"):
+        return "multi-parcel"
+    if r.get("saleAmountEstimated"):
+        return "sale price estimated"
+    if r.get("status") and str(r["status"]).upper() != "SOLD":
+        return f"not a sale ({r['status']})"
+    if any(r.get(k) for k in ("activeAuction", "noticeOfDefault", "noticeOfLisPendens",
+                              "distressed", "foreclosed")):
+        return "distress or foreclosure flag"
+    return None
+
+
+def pick(rows: list[dict], area: dict, n: int, lo: date, hi: date,
+         subject_id: Optional[str] = None) -> tuple[Optional[dict], list[dict]]:
+    """(chosen row or None, the ordered list of qualifying rows with dates).
+    Newest sale first (ties by property id); the Nth qualifying row, or the
+    last one when fewer than N qualify."""
+    rows = [r for r in mapper.dedupe_rows([x for x in rows if isinstance(x, dict)])
+            if mapper._pid(r, None) != str(subject_id)]
+    ok = []
+    for r in rows:
+        if why_not(r, area, lo, hi) is None:
+            c = mapper.comp_from(r, None)
+            ok.append((c.closing_date, str(mapper._pid(r, None)), r, c))
+    ok.sort(key=lambda t: (-t[0].toordinal(), t[1]))
+    listed = [{"rank": i + 1, "property_id": pid, "address": f"{_street(r)}, {_city(r)}",
+               "sold": d.isoformat(), "price": float(c.sale_price)}
+              for i, (d, pid, r, c) in enumerate(ok)]
+    if not ok:
+        return None, listed
+    d, pid, r, c = ok[min(n, len(ok)) - 1]
+    return {"property_id": pid, "address": f"{_street(r)}, {_city(r)}, WI",
+            "sold": d.isoformat(), "price": float(c.sale_price),
+            "effective_date": (d - timedelta(days=30)).isoformat()}, listed
+
+
+def slug(address: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", address.lower()).strip("-")[:80]
+
+
+# ------------------------------------------------------------ the subject's photos
+
+def subject_photo_paths(folder: Path) -> list[str]:
+    d = Path(folder) / "photos" / "subject"
+    return sorted((str(p) for p in d.glob("*.jpg")), key=lambda s: int(Path(s).stem)) \
+        if d.exists() else []
+
+
+def rate_subject(deal: dict, folder: Path, store, rater: Optional[Callable] = None) -> dict:
+    """The subject's condition from its own listing photos (the sale's photo
+    set, chosen by the capture's usual image-set rule), saved so it is never
+    paid for twice. Prices are scrubbed from the listing words given to the
+    rater. Returns {condition, status, note}; condition None when the photo set
+    did not qualify or no rater is available."""
+    from comping.vision import validate_rating
+    paths = subject_photo_paths(folder)
+    subj = deal.get("subject") or {}
+    key = "subject:" + str(subj.get("parcel_id") or subj.get("address"))
+    if not paths:
+        return {"condition": None, "status": "no qualifying photo set"}
+    stored = store.get_rating("subject", key)
+    if stored:
+        r = stored["rating"]
+        return {"condition": r.get("condition_rating"), "status": "saved rating",
+                "confidence": r.get("condition_confidence")}
+    if rater is None:
+        from comping.pipeline.run import _has_api_key
+        if not _has_api_key():
+            return {"condition": None, "status": "no photo-rating key"}
+        from comping.vision import rate_listing
+        rater = rate_listing
+    rating = validate_rating(rater(paths, scrub_prices(deal.get("_subject_remarks"))))
+    store.save_rating("subject", key, rating, rating_status="auto")
+    return {"condition": rating.get("condition_rating"), "status": "rated now",
+            "confidence": rating.get("condition_confidence"), "n_photos": len(paths)}
+
+
+# ------------------------------------------------------------ one hidden-answer run
+
+def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bool = True) -> dict:
+    """Value the sold house in folder (deal.json + answer.json) with its answer
+    hidden; write result.json; return it."""
+    from comping.pipeline.run import run_deal
+    folder = Path(folder)
+    t0 = time.time()
+    deal = json.loads((folder / "deal.json").read_text())
+    ans = json.loads((folder / "answer.json").read_text())
+    deal["actual_price"] = ans["price"]
+    deal["actual_closing_date"] = ans["sold"]
+    deal["subject_comp_id"] = ans.get("comp_id")
+    prepared, log = prepare_holdout(deal, best_effort=True)
+    capf = folder / "capture.json"
+    if capf.exists():
+        det = mapper._details(json.loads(capf.read_text())).get(str(ans.get("property_id"))) or {}
+        prepared["_subject_remarks"] = det.get("details")
+    cond = (rate_subject(prepared, folder, store, rater) if rate
+            else {"condition": None, "status": "rating off"})
+    prepared.pop("_subject_remarks", None)
+    s = prepared["subject"]
+    if cond.get("condition"):
+        s["condition"] = cond["condition"]
+        s["condition_confidence"] = cond.get("confidence") or "photos"
+        prepared["interior_seen"] = s["condition_confidence"] == "photos"
+    else:
+        s["condition"], s["condition_confidence"] = None, "none"
+        prepared["interior_seen"] = False
+    out = run_deal(prepared, store, rate=rate, rater=rater)
+    b = out.get("market_as_is")
+    res = {"address": s.get("address"), "sold": ans["sold"], "price": ans["price"],
+           "effective_date": prepared["effective_date"], "subject_condition": cond,
+           "leakage": log, "status": out["status"], "run_id": out["run_id"],
+           "minutes_run": round((time.time() - t0) / 60, 1)}
+    if b:
+        miss = (b["point"] - ans["price"]) / ans["price"]
+        res.update(point=b["point"], low=b["low"], high=b["high"], grade=b["grade"],
+                   miss_pct=round(miss * 100, 1),
+                   inside_range=bool(b["low"] <= ans["price"] <= b["high"]),
+                   comps=[{"address": c["address"], "sale_price": c["sale_price"],
+                           "adjusted": c["adjusted"], "weight": c["weight"],
+                           "condition": c.get("condition"),
+                           "rating_status": c.get("rating_status"),
+                           "size_basis": c.get("size_basis"),
+                           "lines": [(ln["line"], ln["amount"]) for ln in c["lines"]
+                                     if ln["amount"]]}
+                          for c in b["comps"]],
+                   grade_reasons=b.get("grade_reasons"))
+    else:
+        res["reason"] = out.get("market_as_is_reason") or out.get("escalation_reasons")
+    res["flags"] = out.get("flags")
+    res["sanity"] = out.get("sanity")
+    res["subject_facts"] = {k: (s.get("characteristics") or {}).get(k) for k in
+                            ("gla_sf", "gla_basis", "total_finished_sf", "style", "beds",
+                             "baths_full", "baths_half", "bsmt_finished_sf", "garage_stalls",
+                             "lot_acres", "year_built", "attachment")}
+    (folder / "result.json").write_text(json.dumps(res, indent=1, default=str))
+    return res
+
+
+def effective_for(ans: dict) -> date:
+    return effective_of({"actual_closing_date": ans["sold"]})

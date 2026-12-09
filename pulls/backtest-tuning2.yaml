@@ -1,0 +1,90 @@
+# Back-test tuning stage, round 3: 10 more houses (written 2026-12-09, before
+# any value was seen). Same filters as before (sold 2 to 8 months before the
+# pick date, ordinary arm's-length single-family sale, price band, the area's
+# towns, living area 600-4000 sq ft) plus: LISTED (MLS) SALES ONLY, no
+# deed-only transfers.
+#
+# Pick: newest sale first, the 7th qualifying (the last when fewer). Every
+# second pick in the order below is a FIXER PICK: the qualifying listed sale
+# with the lowest price per sq ft (newest first on ties). Whether a pick counts
+# as a fixer in the scorecard is decided afterwards by its own listing words
+# (distress wording), not by the price.
+#
+# Seeds: from the saved single-family addresses (backtest captures and the comp
+# records of Paul's deals) in the area's towns, each seed is the address
+# farthest from every house already used in that area, then from the seeds
+# already chosen (ties by address). Sparse areas widen 1 -> 2 -> 3 miles until
+# 14 sales qualify.
+# Excluded: the six tuning deals, the 5 pilot houses and the 10 round-2
+# tuning houses.
+pick_date: 2026-12-09
+months_min: 2
+months_max: 8
+nth: 7
+miles: 1.0
+miles_ladder: [1.0, 2.0, 3.0]
+min_qualifying: 14
+sqft: [600, 4000]
+listed_only: true
+exclude:
+  - "1913 windom way"
+  - "7000 w stevenson st"
+  - "431 dunbar ave"
+  - "649 gerard st"
+  - "3420 s 12th st"
+  - "2126 e mifflin st"
+  - "4810 ilene ln"
+  - "620 s 61st st"
+  - "1019 glenview ave"
+  - "1523 murray ave"
+  - "638 n hine ave"
+  - "1074 mobile st"
+  - "132 s 2nd st"
+  - "2824 s 8th st"
+  - "1218 georgia ave"
+areas:
+  - name: Elkhorn area C
+    seed: "415 Sunny Hill Dr, Elkhorn, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva, darien]
+    price: [200000, 500000]
+  - name: Elkhorn area D
+    seed: "1121 Grant St, Lake Geneva, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva, darien]
+    price: [200000, 500000]
+    pick: fixer
+  - name: Elkhorn area E
+    seed: "6394 State Road 11, Delavan, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva, darien]
+    price: [200000, 500000]
+  - name: Milwaukee C
+    seed: "7007 W Beloit Rd, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+    pick: fixer
+  - name: Milwaukee D
+    seed: "3310 W Scott St, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+  - name: Milwaukee E
+    seed: "1235 S 85th St, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+    pick: fixer
+  - name: Madison C
+    seed: "835 Silas St, Madison, WI"
+    towns: [madison, monona, middleton, fitchburg]
+    price: [200000, 500000]
+  - name: Sun Prairie A
+    seed: "1002 Schumann St, Sun Prairie, WI"
+    towns: [sun prairie]
+    price: [200000, 500000]
+    pick: fixer
+  - name: Waukesha C
+    seed: "1713 Michael Dr, Waukesha, WI"
+    towns: [waukesha]
+    price: [200000, 500000]
+  - name: Sheboygan area C
+    seed: "3636 S Business Dr, Sheboygan, WI"
+    towns: [sheboygan, sheboygan falls, kohler]
+    price: [200000, 500000]
+    pick: fixer

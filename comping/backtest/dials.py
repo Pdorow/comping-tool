@@ -1,11 +1,17 @@
-"""Back-test dial check: re-run saved hidden-answer houses with one dial off.
+"""Back-test dial check: re-run saved hidden-answer houses with one dial off
+(or one proposed change on). Nothing saved is changed.
 
-A dial is turned off for the run only (nothing saved is changed):
-- condition: no condition step lines (cond:Cx->Cy rates missing)
-- style:     no house-style line (style:* rates missing)
-- lot:       no lot line
-- trend:     no time (market trend) line
+Dials turned off:
+- condition:    no condition step lines (cond:Cx->Cy rates missing)
+- style:        no house-style line (style:* rates missing)
+- lot:          no lot line
+- trend:        no time (market trend) line
 - neighborhood: no same-plat / street / era / lot preference in ranking and weights
+- bath_guard:   bath rates as fitted (no grouped-data check value, no caps)
+- local_first:  no town-and-plat-first step before ranking
+- deed_only:    deed-only comps weighted like listed sales
+Proposed changes turned on:
+- weight_cap:   no comp carries more than half the weight when 3+ comps are used
 Results are compared with the house's sold price (signed % miss).
 """
 from __future__ import annotations
@@ -15,57 +21,55 @@ import statistics
 from pathlib import Path
 from typing import Iterable
 
-DIALS = ("condition", "style", "lot", "trend", "neighborhood")
+DIALS = ("condition", "style", "lot", "trend", "neighborhood",
+         "bath_guard", "local_first", "deed_only")
+WHATIFS = ("weight_cap",)
 _PREFIX = {"condition": ("cond:",), "style": ("style:",), "lot": ("lot",), "trend": ("time",)}
 
 
-import re
-
-# proposed changes tried from saved data (not dials turned off)
-WHATIFS = ("bath_check",)
-_CHECK = re.compile(r"grouped-data check [^(]*\(\$([\d,]+)\)")
+@contextlib.contextmanager
+def _set(mod, name, value):
+    old = getattr(mod, name)
+    setattr(mod, name, value)
+    try:
+        yield
+    finally:
+        setattr(mod, name, old)
 
 
 @contextlib.contextmanager
 def whatif(name: str):
-    """bath_check: a bath rate whose log-price fit fails its own grouped-data
-    check ("weak support") uses the grouped-data value instead, and a half
-    bath is never worth more than half a full bath."""
-    import dataclasses
-    from comping.models import RateTable
-    old_get = RateTable.get
-
-    def get(self, line):
-        r = old_get(self, line)
-        if r is None or line not in ("bath_full", "bath_half"):
-            return r
-        v = r.value
-        m = _CHECK.search(r.basis or "")
-        if m and "weak support" in (r.basis or ""):
-            v = min(v, float(m.group(1).replace(",", "")))
-        if line == "bath_half":
-            full = get(self, "bath_full")
-            if full is not None:
-                v = min(v, full.value / 2)
-        return dataclasses.replace(r, value=v) if v != r.value else r
-    RateTable.get = get
-    try:
-        yield
-    finally:
-        RateTable.get = old_get
+    import importlib
+    rec = importlib.import_module("comping.compute.reconcile")
+    if name == "weight_cap":
+        with _set(rec, "MAX_SHARE", 0.5):
+            yield
+        return
+    raise KeyError(name)
 
 
 @contextlib.contextmanager
 def dial_off(name: str):
+    import importlib
     from comping.models import RateTable
-    import comping.pipeline.rank as run_mod
+    rec = importlib.import_module("comping.compute.reconcile")
+    import comping.pipeline.rank as rank_mod
+    import comping.pipeline.rates_gate as gate
     if name == "neighborhood":
-        old = run_mod.neighborhood_parts
-        run_mod.neighborhood_parts = lambda *a, **k: {}
-        try:
+        with _set(rank_mod, "neighborhood_parts", lambda *a, **k: {}):
             yield
-        finally:
-            run_mod.neighborhood_parts = old
+        return
+    if name == "bath_guard":
+        with _set(gate, "_guard_baths", lambda *a, **k: None):
+            yield
+        return
+    if name == "local_first":
+        with _set(rank_mod, "LOCAL_FIRST", False):
+            yield
+        return
+    if name == "deed_only":
+        with _set(rec, "DEED_ONLY_WEIGHT", 1.0):
+            yield
         return
     pre = _PREFIX[name]
     old_get = RateTable.get

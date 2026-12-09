@@ -547,6 +547,41 @@ def pick_image_set(detail: Optional[dict], sale_date: Optional[date],
     return select_image_set(detail, sale_date, max_months_before)[0]
 
 
+# ------------------------------------------------------------------ listed or deed only
+
+LISTED_MATCH_DAYS = 60       # a listing's sale date this close to the recorded sale: the same sale
+LISTED_BACK_DAYS = 365       # a listing this long before the sale can be the one that sold it
+
+
+def listing_status(row: Optional[dict], detail: Optional[dict], closing: Optional[date],
+                   price: Optional[float] = None) -> tuple[Optional[bool], Optional[str]]:
+    """(listed, note) for the sale on ``closing``.
+
+    listed True: the sale went through a listing (an MLS row, days on market,
+    or the listing's sale date matches); False: a deed-only transfer (public
+    record only: family, estate, off-market) whose price the market never
+    tested; None: not enough data to tell. The note says so in plain words and,
+    when a deed-only price is below the house's own earlier listed sale, says
+    that too ("below its earlier listed sale")."""
+    row, detail = row or {}, detail or {}
+    if closing is None:
+        return None, None
+    types = str(row.get("type") or "")
+    md = to_date(_first(detail.get("mlsSaleDate"), detail.get("mlsLastSaleDate")))
+    ld = to_date(_first(row.get("mlsListingDate"), detail.get("mlsListingDate")))
+    if "M" in types.split("+") or (md and abs((md - closing).days) <= LISTED_MATCH_DAYS) \
+            or (row.get("daysOnMarket") and ld and 0 <= (closing - ld).days <= LISTED_BACK_DAYS):
+        return True, None
+    if not types and not detail:
+        return None, None
+    note = "deed-only transfer: no listing for this sale, so the market never tested its price"
+    prior = _num(detail.get("mlsLastSaleAmount"))
+    if md and prior and price and md < closing and price < 0.97 * prior:
+        note += (f"; below its earlier listed sale ({prior:,.0f} on {md.isoformat()}), "
+                 "not a market price")
+    return False, note
+
+
 # ------------------------------------------------------------------ the comp
 
 def comp_from(row: Optional[dict], detail: Optional[dict],
@@ -571,6 +606,14 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
     elif txn:
         log.append(f"price and closing date from public-record transaction"
                    f"{' ' + str(txn.get('documentNumber')) if txn.get('documentNumber') else ''}")
+
+    listed, lnote = listing_status(row, detail, closing, sale["price"])
+    if lnote:
+        log.append(lnote)
+        if "below its earlier listed sale" in lnote and sale_type == "arms_length":
+            sale_type = "other"
+            log.append("not arm's length: a deed-only transfer below the house's own "
+                       "earlier listed sale is left out as a comp")
 
     iset, note = select_image_set(detail, closing)
     log.append(f"{PHOTO_OK_PREFIX} {iset['date']} ({len(iset['urls'])} images)" if iset
@@ -641,6 +684,7 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
         multi_parcel=bool(_first(detail.get("multiParcel"), row.get("multiParcel"))),
         remarks=_scrub_text(detail.get("details")),
         remarks_date=(lambda d: d.isoformat() if d else None)(to_date(detail.get("mlsListingDate"))),
+        listed=listed,
         unresolved_issue=sale["unresolved"],
         verification_log=log,
     )

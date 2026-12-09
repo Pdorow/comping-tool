@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from typing import Optional
 
 from comping import sizes
 
@@ -232,3 +233,42 @@ def select_used(ranked: list[tuple[Comp, float]], subject: Subject, premise: str
             picks.append(c)
             notes.append(f"added {c.comp_id} (score {s:g} ties the top picks)")
     return picks, notes
+
+
+# ------------------------------------------------------------ town and plat first
+
+LOCAL_FIRST = True
+LOCAL_MI = 1.0
+
+
+def town_of(address) -> str:
+    parts = [p.strip() for p in str(address or "").split(",")]
+    return parts[1].lower() if len(parts) >= 3 else ""
+
+
+def is_local(comp: Comp, subject: Subject) -> bool:
+    """In the subject's own town and either in its plat (same or related
+    subdivision) or within LOCAL_MI miles."""
+    st, ct = town_of(subject.address), town_of(comp.address)
+    if st and ct and st != ct:
+        return False
+    if comp.same_subdivision or (comp.neighborhood or {}).get("related_plat"):
+        return True
+    return comp.distance_mi is not None and comp.distance_mi <= LOCAL_MI
+
+
+def local_first(eligible: list[Comp], subject: Subject, min_n: int = 3
+                ) -> tuple[list[Comp], list[Comp], Optional[str]]:
+    """(kept, set_aside, note). With at least min_n comps in the subject's own
+    town and plat (or within LOCAL_MI), only those are ranked; the rest wait as
+    support. With fewer, every comp stays (the search widens rather than
+    giving no value)."""
+    if not LOCAL_FIRST:
+        return eligible, [], None
+    local = [c for c in eligible if is_local(c, subject)]
+    if len(local) >= min_n and len(local) < len(eligible):
+        rest = [c for c in eligible if c not in local]
+        return local, rest, (f"{len(local)} comps in the subject's town and plat or within "
+                             f"{LOCAL_MI:g} mi: used first; {len(rest)} farther or out-of-town "
+                             "sales kept as support")
+    return eligible, [], None

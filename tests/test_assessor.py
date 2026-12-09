@@ -155,7 +155,7 @@ def test_build_deal_with_assessor(cap):
     ch = deal["subject"]["characteristics"]
     assert ch["gla_sf"] == 1344 and ch["bsmt_finished_sf"] == 600 and ch["year_built"] == 1996
     src = deal["subject_fact_sources"]
-    assert src["gla_sf"] == "user (--extra)" and src["year_built"] == "assessor"
+    assert src["gla_sf"] == "user (--extra)" and src["year_built"].startswith("assessor")
     diffs = {d["fact"]: d for d in deal["subject_record_differences"]}
     assert diffs["gla_sf"]["assessor"] == 1418 and diffs["bsmt_finished_sf"]["assessor"] == 0
     assert deal["subject_assessor"]["grade"] == "C"

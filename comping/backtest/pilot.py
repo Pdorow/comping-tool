@@ -159,6 +159,33 @@ def rate_subject(deal: dict, folder: Path, store, rater: Optional[Callable] = No
             "confidence": rating.get("condition_confidence"), "n_photos": len(paths)}
 
 
+def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
+                                 prepared: dict) -> dict:
+    """The listing words for the house's own sale: they check a photo rating
+    (condition_fallback.listing_check, fix 1), and give the condition, at low
+    confidence, when there are no photos of the sale (fix 2), instead of
+    "typical". Prices are scrubbed first."""
+    from comping.condition_fallback import listing_check, listing_speaks_for_sale, rate_condition
+    text = scrub_prices(det.get("details"))
+    ld = mapper.to_date(det.get("mlsListingDate"))
+    if not text or not listing_speaks_for_sale(ld, ans["sold"]):
+        return cond
+    cond = dict(cond)
+    if cond.get("condition"):
+        new, note = listing_check(cond["condition"], cond.get("confidence"), text)
+        if note:
+            cond.update(condition=new, note=note, photo_condition=cond["condition"])
+        return cond
+    yb = (subj.get("characteristics") or {}).get("year_built")
+    r = rate_condition(text, listing_date=ld, sale_date=ans["sold"], year_built=yb)
+    if r["condition"] and r["source"] == "listing_text":
+        cond.update(condition=r["condition"], confidence="inferred_weak",
+                    status="listing words (no photos of the sale)",
+                    note=f"no photos of this sale; the listing words ({', '.join(r['evidence'][:4])}) "
+                         f"point to {r['condition']}")
+    return cond
+
+
 # ------------------------------------------------------------ one hidden-answer run
 
 def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bool = True) -> dict:
@@ -174,6 +201,7 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
     deal["subject_comp_id"] = ans.get("comp_id")
     prepared, log = prepare_holdout(deal, best_effort=True)
     capf = folder / "capture.json"
+    det = {}
     if capf.exists():
         det = mapper._details(json.loads(capf.read_text())).get(str(ans.get("property_id"))) or {}
         prepared["_subject_remarks"] = det.get("details")
@@ -181,6 +209,7 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
             else {"condition": None, "status": "rating off"})
     prepared.pop("_subject_remarks", None)
     s = prepared["subject"]
+    cond = subject_condition_from_words(cond, det, ans, s, prepared)
     if cond.get("condition"):
         s["condition"] = cond["condition"]
         s["condition_confidence"] = cond.get("confidence") or "photos"

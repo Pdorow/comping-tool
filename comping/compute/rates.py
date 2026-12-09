@@ -912,11 +912,15 @@ def lot_measure(regs: list, beta, se, used: list, val, gla_ok: bool, min_n: int)
     return out
 
 
+LOT_MIN_PLAUSIBLE = 0.05    # acres: smaller is not a believable lot for a detached house
+
+
 def lot_factor(subject_acres, comp_acres) -> Optional[float]:
     """ln(subject lot / comp lot) after the caps (2 acres, 4x either way); None
-    when either is unknown or the lots are within 15% of each other."""
+    when either is unknown or implausibly small (under 0.05 acre: a record
+    error for a detached house), or the lots are within 15% of each other."""
     s, c = _num(subject_acres), _num(comp_acres)
-    if not s or not c or s <= 0 or c <= 0:
+    if not s or not c or s < LOT_MIN_PLAUSIBLE or c < LOT_MIN_PLAUSIBLE:
         return None
     s, c = min(s, LOT_CAP_ACRES), min(c, LOT_CAP_ACRES)
     s = min(max(s, c / LOT_MAX_RATIO), c * LOT_MAX_RATIO)

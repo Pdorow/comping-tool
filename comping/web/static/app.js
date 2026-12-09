@@ -364,6 +364,7 @@
             (c.lines || []).map((l) => h("tr", {}, h("td", {}, lineName(l.line)), h("td", { class: "amt " + (l.amount >= 0 ? "plus" : "minus") }, signed(l.amount)), h("td", { class: "why" }, tidy(l.note)))),
             h("tr", { class: "total" }, h("td", {}, "Adjusted to this house"), h("td", { class: "amt" }, usd(c.adjusted)), h("td", { class: "why" }, `Counts for ${Math.round((c.weight || 0) * 100)}% of the value`)))),
           (P.weights || {})[c.comp_id] ? h("p", { class: "small" }, P.weights[c.comp_id].text) : null,
+          c.condition_note ? h("p", { class: "small" }, `Condition: ${c.condition_note}.`) : null,
           ratingControl(d, c.comp_id), basementControl(d, c)) : null);
     }));
   }

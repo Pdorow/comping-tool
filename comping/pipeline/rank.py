@@ -12,18 +12,86 @@ comp ranked where it did:
   contract date, and a non-empty verification log
 - attachment (zero lot line vs detached) different from the subject's: -3,
   and rank() sorts every same-type comp ahead of every different-type comp
+- neighborhood (neighborhood_parts): a related plat of the same subdivision
+  (FIRST ADDITION TO FOXMOOR HILLS / FOXMOOR HILLS) +1.5, the same street +1,
+  within 0.25 mi +1, built within 10 years of the subject +1 (more than 20
+  years apart -1.5), a lot within 1.5x +0.5 (more than 2.5x apart -1)
+- house style (comping.style) the same as the subject's +1, a different
+  known style -1; unknown is neutral
+- a condition known only from the assessor card or assumed typical counts a
+  quarter as much (it must not outrank where, how big and how old a comp is);
+  photo ratings, Paul's ratings and listing text keep their full influence
 """
 from __future__ import annotations
 
-from comping import sizes
-
+import re
 from datetime import date
+
+from comping import sizes
 
 from comping.compute import bracketing, effective_contract_date, months_between
 from comping.models import CONDITIONS, Comp, Subject
 
 GLA_SAME_BAND = 0.05
 KNOWN_ATTACHMENT = ("detached", "zero_lot_line")
+WEAK_CONDITION = ("assessor_prior", "assumed_typical")   # no photo, no listing, no owner
+WEAK_CONDITION_SHARE = 0.25
+NEAR_MI = 0.25
+ERA_CLOSE, ERA_FAR = 10, 20
+LOT_CLOSE, LOT_FAR = 1.5, 2.5
+
+_ORD = r"(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|\d+(ST|ND|RD|TH)?)"
+
+
+def plat_root(name) -> str:
+    """A subdivision name without its addition / replat / phase markers, so
+    the additions of one neighborhood share a root."""
+    s = re.sub(r"[^A-Z0-9 ]", " ", str(name or "").upper())
+    s = re.sub(rf"^\s*{_ORD}\s+(ADDITION|ADD|REPLAT)\s+(TO\s+)?", "", s)
+    s = re.sub(r"\b(REPLAT|ADDITION|ADD|PHASE|PH|NO|UNIT|SUBD?|SUBDIVISION|PLAT|OF)\b.*$", "", s)
+    s = re.sub(r"\b([IVX]+|\d+)\s*$", "", s.strip())
+    s = re.sub(r"\s+", " ", s).strip()
+    if re.match(r"(CERTIFIED SURV|CSM|C S M|UNPLATTED|METES|ASSESSORS PLAT|SEC(TION)? )", s):
+        return ""                        # a survey map or section, not a neighborhood
+    return s
+
+
+def street_of(address) -> str:
+    m = re.match(r"\s*\d+[A-Za-z]?\s+([^,#]+)", str(address or ""))
+    return re.sub(r"\s+", " ", m.group(1)).strip().lower() if m else ""
+
+
+def neighborhood_parts(comp: Comp, subject: Subject, premise: str) -> dict:
+    """The neighborhood-likeness parts of the score (see the module notes),
+    each 0 when unknown. Exact same subdivision is scored separately."""
+    parts: dict[str, float] = {}
+    sch, cch = subject.valued_characteristics(premise), comp.characteristics
+    if not comp.same_subdivision:
+        a, b = plat_root(subject.subdivision), plat_root(comp.subdivision)
+        if a and b and a == b:
+            parts["related_plat"] = 1.5
+    ss, cs = street_of(subject.address), street_of(comp.address)
+    if ss and ss == cs:
+        parts["same_street"] = 1.0
+    if comp.distance_mi is not None and comp.distance_mi <= NEAR_MI:
+        parts["very_near"] = 1.0
+    if sch.year_built and cch.year_built:
+        gap = abs(int(sch.year_built) - int(cch.year_built))
+        if gap <= ERA_CLOSE:
+            parts["same_era"] = 1.0
+        elif gap > ERA_FAR:
+            parts["different_era"] = -1.5
+    if sch.style and cch.style:          # unknown style is neutral
+        parts["same_style" if sch.style == cch.style else "different_style"] = (
+            1.0 if sch.style == cch.style else -1.0)
+    if (sch.lot_acres and cch.lot_acres and sch.attachment != "condo"
+            and cch.attachment != "condo"):
+        r = max(sch.lot_acres, cch.lot_acres) / min(sch.lot_acres, cch.lot_acres)
+        if r <= LOT_CLOSE:
+            parts["similar_lot"] = 0.5
+        elif r > LOT_FAR:
+            parts["different_lot"] = -1.0
+    return parts
 
 
 def attachment_mismatch(comp: Comp, subject: Subject, premise: str) -> bool:
@@ -47,8 +115,11 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
     if comp.condition in CONDITIONS and sc in CONDITIONS:
         steps = abs(CONDITIONS.index(comp.condition) - CONDITIONS.index(sc))
         parts["condition_match"] = 3.0 if steps == 0 else (1.0 if steps == 1 else -1.0)
+        if comp.rating_status in WEAK_CONDITION:
+            parts["condition_match"] *= WEAK_CONDITION_SHARE
     else:
         parts["condition_match"] = -1.0
+    parts.update(neighborhood_parts(comp, subject, premise))
 
     sch, cch = subject.valued_characteristics(premise), comp.characteristics
     diff = 0

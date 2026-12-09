@@ -41,10 +41,11 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,120}$")
 CHAR_FIELDS = {
     "gla_sf": float, "beds": int, "baths_full": int, "baths_half": int,
     "bsmt_finished_sf": float, "garage_stalls": int, "year_built": int,
-    "garage_type": str, "attachment": str,
+    "garage_type": str, "attachment": str, "style": str,
 }
 GARAGE_TYPES = {"attached", "detached", "built_in", "none"}
 ATTACHMENTS = {"detached", "zero_lot_line", "condo"}
+STYLES = {"ranch", "1.5_story", "2_story", "bi_level", "split_level"}
 CONDITIONS = {"C1", "C2", "C3", "C4", "C5", "C6"}
 PREMISES = {"as_is", "arv"}
 MAO_FIELDS = ("rehab_usd", "selling_cost_pct", "contingency_pct_of_rehab", "holding_months",
@@ -95,7 +96,7 @@ def facts_to_extra(facts: dict, existing: Optional[dict] = None) -> dict:
         v = facts.get(k)
         if kind is str:
             v = (v or "").strip() or None
-            allowed = GARAGE_TYPES if k == "garage_type" else ATTACHMENTS
+            allowed = {"garage_type": GARAGE_TYPES, "style": STYLES}.get(k, ATTACHMENTS)
             if v is not None and v not in allowed:
                 raise BadRequest(f"{k}: '{v}' is not one of {sorted(allowed)}")
         else:

@@ -794,6 +794,8 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
         L["usable"] = not why
         L["reason"] = "; ".join(why)
 
+    res["lot"] = lot_measure(regs, beta, se, used, val, gla_ok, min_n)
+
     # side fits for lines kept out of the main model (too few on one side):
     # same rows and regressors plus the line, reported for information only
     for c in diagnostic:
@@ -848,3 +850,139 @@ def feature_rates(sales: list[dict], *, effective_date, time_rate_pct_per_month:
                 L["weak_support"] = True
                 L["check_note"] = "; ".join(x for x in (L.get("check_note"), trim["note"]) if x)
     return res
+
+
+# ------------------------------------------------------------ lot size
+
+# A lot elasticity measured from sales also carries location (bigger lots sit
+# in pricier areas): Sun Prairie measures +0.40, Sheboygan +0.25, far beyond
+# what an extra half acre fetches inside one neighborhood. So the measured
+# figure is shrunk hard and capped: it can lower the typical figure, and raise
+# it only up to 0.08 (doubling the lot: about +5.7%).
+LOT_PRIOR_SD = 0.04
+LOT_MAX_ELASTICITY = 0.08
+LOT_MAX_PCT = 0.06         # a lot line never moves a comp more than 6%
+LOT_TYPICAL_ELASTICITY = 0.05   # doubling the lot: about +3.5% (best effort, labelled typical)
+LOT_CAP_ACRES = 2.0        # no credit for land past 2 acres
+LOT_MAX_RATIO = 3.0        # nor past 3x the comp's lot (diminishing returns)
+LOT_MIN_RATIO = 1.15       # lots within 15% of each other: no line
+
+
+def lot_measure(regs: list, beta, se, used: list, val, gla_ok: bool, min_n: int) -> dict:
+    """The lot-size elasticity from the main log-price model (ln(lot) is one of
+    its controls), shrunk toward zero by its own uncertainty the way the trend
+    is: e * prior^2 / (prior^2 + se^2), so a loosely measured effect counts for
+    little instead of switching on or off at |t| = 2. A grouped check (median
+    model-free price per sq ft of the larger half of lots against the smaller
+    half) marks weak support. usable False when it cannot be measured."""
+    out = {"usable": False, "elasticity": None, "raw": None, "se": None, "n": len(used),
+           "reason": "", "check": None, "weak_support": False, "observed_range": None}
+    if "lot_acres" not in regs:
+        out["reason"] = "lot size not known on enough area sales to measure"
+        return out
+    i = regs.index("lot_acres")
+    b, sb = float(beta[1 + i]), float(se[1 + i])
+    lots = sorted(math.exp(val(s, "lot_acres")) for _, _, s in used)
+    out.update(raw=b, se=sb if math.isfinite(sb) else None,
+               observed_range=[round(lots[0], 3), round(lots[-1], 3)])
+    if not gla_ok:
+        out["reason"] = "model not used (GLA wrong sign)"
+        return out
+    if len(used) < min_n:
+        out["reason"] = f"n={len(used)} < min_n={min_n}"
+        return out
+    if b <= 0 or not math.isfinite(sb) or sb <= 0:
+        out["reason"] = f"no positive lot effect measured (elasticity {b:+.3f})"
+        return out
+    k = LOT_PRIOR_SD ** 2 / (LOT_PRIOR_SD ** 2 + sb ** 2)
+    out["elasticity"] = min(b * k, LOT_MAX_ELASTICITY)
+    out["usable"] = True
+    # grouped check: larger half of lots vs smaller half, ln($/sf) difference per
+    # ln(lot) difference (size-neutral, model-free)
+    med = lots[len(lots) // 2]
+    big = [(p / g, math.exp(val(s, "lot_acres"))) for p, g, s in used if math.exp(val(s, "lot_acres")) > med]
+    small = [(p / g, math.exp(val(s, "lot_acres"))) for p, g, s in used if math.exp(val(s, "lot_acres")) <= med]
+    if len(big) >= 10 and len(small) >= 10:
+        dl = math.log(float(np.median([l for _, l in big])) / float(np.median([l for _, l in small])))
+        dp = math.log(float(np.median([x for x, _ in big])) / float(np.median([x for x, _ in small])))
+        chk = dp / dl if dl > 0 else None
+        out["check"] = chk
+        if chk is None or chk <= 0 or not (0.5 <= out["elasticity"] / chk <= 2.0):
+            out["weak_support"] = True
+    return out
+
+
+def lot_factor(subject_acres, comp_acres) -> Optional[float]:
+    """ln(subject lot / comp lot) after the caps (2 acres, 4x either way); None
+    when either is unknown or the lots are within 15% of each other."""
+    s, c = _num(subject_acres), _num(comp_acres)
+    if not s or not c or s <= 0 or c <= 0:
+        return None
+    s, c = min(s, LOT_CAP_ACRES), min(c, LOT_CAP_ACRES)
+    s = min(max(s, c / LOT_MAX_RATIO), c * LOT_MAX_RATIO)
+    if max(s, c) / min(s, c) < LOT_MIN_RATIO:
+        return None
+    return math.log(s / c)
+
+
+# ------------------------------------------------------------ house style
+
+# Typical worth of each style against a ranch of the same above-ground size
+# (log difference), used when this market's sales cannot measure it. Chosen
+# conservatively, at the small end of what is usually seen: buyers pay more
+# per above-ground sq ft for one-level living. In the saved Sun Prairie sales a
+# 2 story sold about 11% below a 1 story of the same above-ground size, lot,
+# age and date (95% range -16% to -5%), so -5% is the near end of that.
+STYLE_TYPICAL = {"ranch": 0.0, "1.5_story": -0.05, "2_story": -0.05,
+                 "bi_level": -0.05, "split_level": -0.03}
+STYLE_PRIOR_SD = 0.04       # measured effects are pulled toward the typical figure
+STYLE_MIN_GROUP = 15        # sales of a style (and of ranches) needed to measure it
+STYLE_BOUNDS = (-0.15, 0.05)
+
+
+def style_effects(sales: list[dict], *, effective_date=None,
+                  time_rate_pct_per_month: float = 0.0) -> dict:
+    """Each style's log price difference from a ranch, measured from area sales
+    with a known style: ln(time-adjusted price) ~ ln(above-ground size) + ln(lot)
+    + year built + one indicator per style with at least STYLE_MIN_GROUP sales
+    (ranches too). Each measured figure is pulled toward the typical one by its
+    own uncertainty: typical + (raw - typical) * prior^2 / (prior^2 + se^2).
+    Returns {style: {raw, se, n, value}} for the styles measured, plus "n" and
+    "reason" when nothing could be measured."""
+    rows = [(p, g, s) for p, g, s in time_adjusted_sales(
+        sales, effective_date=effective_date, time_rate_pct_per_month=time_rate_pct_per_month)
+        if s.get("style") in STYLE_TYPICAL and s.get("gla_basis") != "total"
+        and _num(s.get("lot_acres")) and _num(s.get("year_built"))]
+    counts: dict = {}
+    for _, _, s in rows:
+        counts[s["style"]] = counts.get(s["style"], 0) + 1
+    out: dict = {"counts": counts, "styles": {}}
+    if counts.get("ranch", 0) < STYLE_MIN_GROUP:
+        out["reason"] = (f"only {counts.get('ranch', 0)} ranch sales with a known style "
+                         f"(< {STYLE_MIN_GROUP}) to measure against")
+        return out
+    groups = [k for k, v in counts.items() if k != "ranch" and v >= STYLE_MIN_GROUP]
+    if not groups:
+        out["reason"] = f"no other style has {STYLE_MIN_GROUP} sales with a known style"
+        return out
+    rows = [r for r in rows if r[2]["style"] in groups or r[2]["style"] == "ranch"]
+    X = np.column_stack([np.ones(len(rows)),
+                         [math.log(g) for _, g, _ in rows],
+                         [math.log(float(s["lot_acres"])) for _, _, s in rows],
+                         [float(s["year_built"]) for _, _, s in rows]]
+                        + [[1.0 if s["style"] == k else 0.0 for _, _, s in rows] for k in groups])
+    y = np.asarray([math.log(p) for p, _, _ in rows])
+    if len(rows) <= X.shape[1] + 5:
+        out["reason"] = "too few sales for the style model"
+        return out
+    beta, se, _ = _ols(X, y)
+    out["n"] = len(rows)
+    for i, k in enumerate(groups):
+        b, sb = float(beta[4 + i]), float(se[4 + i])
+        if not math.isfinite(sb) or sb <= 0:
+            continue
+        typ = STYLE_TYPICAL[k]
+        v = typ + (b - typ) * STYLE_PRIOR_SD ** 2 / (STYLE_PRIOR_SD ** 2 + sb ** 2)
+        out["styles"][k] = {"raw": b, "se": sb, "n": counts[k], "n_ranch": counts["ranch"],
+                            "value": min(max(v, STYLE_BOUNDS[0]), STYLE_BOUNDS[1])}
+    return out

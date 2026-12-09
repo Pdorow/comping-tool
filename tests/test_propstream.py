@@ -133,7 +133,7 @@ def test_area_sales(cap):
     keys = {"date", "price", "gla_sf", "baths_full", "baths_half", "garage_stalls",
             "bsmt_finished_sf", "condition", "beds", "year_built", "lot_acres", "units",
             "facts_from", "attachment", "attachment_source", "address", "town",
-            "gla_basis", "total_finished_sf"}
+            "gla_basis", "total_finished_sf", "style"}
     assert all(set(x) == keys for x in a)
     assert sum(1 for x in a if x["price"] == 300000) == 1           # deduped across pulls
     assert any(x["gla_sf"] == 1400 for x in a)                       # wide-pull rows included

@@ -9,6 +9,7 @@ Pure and deterministic: no I/O.
 """
 from __future__ import annotations
 
+import math
 from datetime import date, timedelta
 from typing import Optional
 
@@ -307,6 +308,45 @@ def build_row(comp: Comp, subject: Subject, premise: str, effective_date: date,
                   "finished bsmt sf" + (f" ({bsrc['note']})" if bsrc.get("note") and bsrc.get(
                       "basis") in ("owner", "stated", "listing", "photos", "estimate", "assumed") else ""))
     diff_line("garage_stall", sc.garage_stalls, cc.garage_stalls, "garage_stall", "stall")
+
+    # house style: only when both styles are known and differ; each style's
+    # log difference from a ranch (measured per deal or typical)
+    if sc.style and cc.style and sc.style != cc.style:
+        from comping.style import LABEL
+        def _sv(s):
+            if s == "ranch":
+                return 0.0, None
+            r = rates.get(f"style:{s}")
+            return (float(r.value), r) if r is not None else (None, None)
+        vs, rs = _sv(sc.style)
+        vc, rc = _sv(cc.style)
+        if vs is None or vc is None:
+            unadjusted.append(f"style {LABEL[cc.style]} comp vs {LABEL[sc.style]} subject "
+                              "(no style figure; not adjusted)")
+        else:
+            pct = math.exp(vs - vc) - 1.0
+            typ = any(r is not None and r.source == "default" for r in (rs, rc))
+            used = "+".join(f"style:{s}" for s in (sc.style, cc.style) if s != "ranch")
+            prop("style", time_adjusted * pct,
+                 f"{LABEL[cc.style]} compared with a {LABEL[sc.style]}: {pct * 100:+.1f}% ("
+                 + ("typical difference applied" if typ else "measured in this market") + ")",
+                 used)
+
+    # lot size: a log effect with caps (no credit past 2 acres or 4x the comp's
+    # lot); never for condos or zero-lot-line homes. Unknown lot: no line.
+    lr = _rate(rates, "lot")
+    if lr is not None and not ({sc.attachment, cc.attachment} & {"condo", "zero_lot_line"}):
+        from .rates import LOT_MAX_PCT, LOT_MAX_RATIO, lot_factor
+        lf = lot_factor(sc.lot_acres, cc.lot_acres)
+        if lf is not None:
+            raw_pct = math.exp(float(lr.value) * lf) - 1.0
+            pct = max(-LOT_MAX_PCT, min(LOT_MAX_PCT, raw_pct))
+            prop("lot", time_adjusted * pct,
+                 f"lot {sc.lot_acres:.2f} vs {cc.lot_acres:.2f} acres: {pct * 100:+.1f}% "
+                 f"(elasticity {float(lr.value):.3f}"
+                 + (", capped" if pct != raw_pct or max(sc.lot_acres, cc.lot_acres) > 2.0 or
+                    max(sc.lot_acres, cc.lot_acres) / min(sc.lot_acres, cc.lot_acres)
+                    > LOT_MAX_RATIO else "") + ")", "lot")
 
     # attachment: zero lot line (1) vs detached (0). Only a measured rate is
     # applied; otherwise the difference is listed as unadjusted (the run flags it

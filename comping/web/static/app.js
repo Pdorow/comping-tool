@@ -16,9 +16,10 @@
   const LINE = {
     time: "Market movement since the sale", gla: "Size", gla_sf: "Size", bath_full: "Full baths", bath_half: "Half baths",
     garage_stall: "Garage", bsmt_finish: "Finished basement", condition: "Condition", concessions: "Seller concessions",
-    conditions_of_sale: "Sale terms", expenditures: "Repairs the buyer faced", attachment: "Attached home", lot: "Lot", age: "Age",
+    conditions_of_sale: "Sale terms", expenditures: "Repairs the buyer faced", attachment: "Attached home", lot: "Lot", age: "Age", style: "House style",
   };
   const KIND = { detached: "Detached house", zero_lot_line: "Twin home (zero lot line)", condo: "Condo" };
+  const STYLE = { ranch: "Ranch (1 story)", "1.5_story": "1.5 story", "2_story": "2 story", bi_level: "Bi-level / raised ranch", split_level: "Split / tri-level" };
 
   // ---------- helpers
   function h(tag, attrs, ...kids) {
@@ -301,6 +302,7 @@
         cell("Finished basement", val("bsmt_finished_sf") != null ? (Number(val("bsmt_finished_sf")) ? num(val("bsmt_finished_sf")) + " sq ft" : "None") : null, "bsmt_finished_sf"),
         cell("Garage", garage, "garage_stalls"), cell("Built", val("year_built"), "year_built"),
         cell("Kind of home", KIND[val("attachment")] || null, "attachment"),
+        cell("Style", STYLE[val("style")] || null, "style"),
         cell(d.premise === "arv" ? "Condition when done" : "Condition today", COND[cond] || null)));
   }
 
@@ -455,7 +457,8 @@
     const known = [
       h("div", { class: "grid2" },
         pick("Condition today", "condition", f.condition, [["", d ? "Not set" : "I don't know yet"], ...CONDITIONS]),
-        pick("Kind of home", "attachment", f.attachment, [["", rec.attachment && KIND[rec.attachment] ? KIND[rec.attachment] + " on record" : "From the records"], ["detached", KIND.detached], ["zero_lot_line", KIND.zero_lot_line], ["condo", KIND.condo]])),
+        pick("Kind of home", "attachment", f.attachment, [["", rec.attachment && KIND[rec.attachment] ? KIND[rec.attachment] + " on record" : "From the records"], ["detached", KIND.detached], ["zero_lot_line", KIND.zero_lot_line], ["condo", KIND.condo]]),
+        pick("Style", "style", f.style, [["", rec.style && STYLE[rec.style] ? STYLE[rec.style] + " on record" : "From the records"]].concat(Object.entries(STYLE)))),
       h("label", { class: "switch group" }, h("input", { type: "checkbox", name: "interior_seen", checked: f.interior_seen }), "I have been inside the house"),
       h("div", { class: "group grid3" },
         field("Size above ground", "gla_sf", f.gla_sf, { unit: "sq ft", placeholder: ph("gla_sf") }),

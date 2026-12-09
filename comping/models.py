@@ -78,7 +78,6 @@ class Characteristics(_Base):
     garage_type: Optional[str] = None      # attached / detached / built_in / none
     lot_acres: Optional[float] = None
     year_built: Optional[int] = None
-    style: Optional[str] = None            # ranch / two_story / split_level / ...
     quality: Optional[str] = None          # Q1-Q6
     attachment: Optional[str] = None       # detached / zero_lot_line / condo / unknown
     condo_twin: Optional[bool] = None      # a condo-platted twin home (support only)
@@ -87,6 +86,8 @@ class Characteristics(_Base):
     # whose basis is not settled yet (treated as above-grade)
     gla_basis: Optional[str] = None
     total_finished_sf: Optional[float] = None   # above-grade + finished lower level
+    style: Optional[str] = None            # comping.style: ranch | 1.5_story | 2_story | bi_level | split_level
+    style_source: Optional[str] = None
 
 
 @dataclass
@@ -143,6 +144,7 @@ class Comp(_Base):
     same_building: bool = False                # condo: a unit in the subject's building / plat
     from_reserve: bool = False                 # brought in by a widened search (saved area sales)
     garage_source: Optional[dict] = None       # {basis: record|listing|assumed, note}
+    neighborhood: Optional[dict] = None        # rank.neighborhood_parts (set per run)
     crosses_boundary: bool = False             # arterial / rail / water / school line (KB 6.2)
     location_adj_usd: Optional[float] = None   # supported location step, comp -> subject
     location_adj_basis: Optional[str] = None

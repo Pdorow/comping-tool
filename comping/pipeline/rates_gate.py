@@ -411,6 +411,45 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
             view["why_not_derived"] = why_not(L)
         info["lines"][line] = view
 
+    lot = (fr or {}).get("lot") or {}
+    lview = {k: lot.get(k) for k in ("raw", "se", "elasticity", "n", "reason", "check",
+                                     "weak_support", "observed_range")}
+    if lot.get("usable"):
+        rates.append(Rate(line="lot", value=float(lot["elasticity"]), unit="elasticity",
+                          source="derived", level="local", n=lot["n"], method=fr["method"],
+                          basis=(f"lot-size effect measured from {lot['n']} area sales "
+                                 f"({lot['raw']:+.3f} to within about {lot['se']:.3f}); "
+                                 f"counted as {lot['elasticity']:.3f} after allowing for that "
+                                 "uncertainty and for location riding along with lot size "
+                                 "(at most 0.08): doubling the lot adds about "
+                                 f"{(2 ** lot['elasticity'] - 1) * 100:.1f}%"
+                                 + ("; grouped check disagrees (weak support)"
+                                    if lot.get("weak_support") else "")),
+                          is_fallback=False))
+        lview["source"] = "derived"
+    else:
+        lview["source"] = "missing"
+        lview["why_not_derived"] = lot.get("reason") or why_not(None)
+    info["lines"]["lot"] = lview
+
+    if fit_sales:
+        from comping.compute.rates import style_effects
+        from comping.style import LABEL
+        se_ = style_effects(fit_sales, effective_date=effective_date,
+                            time_rate_pct_per_month=tr)
+        info["style"] = se_
+        for k, v in se_["styles"].items():
+            rates.append(Rate(line=f"style:{k}", value=float(v["value"]), unit="log_vs_ranch",
+                              source="derived", level="local", n=v["n"] + v["n_ranch"],
+                              method="ols ln(price) ~ ln(above-ground size) + ln(lot) + "
+                                     "year built + style",
+                              basis=(f"{LABEL[k]} vs ranch measured from {v['n']} {LABEL[k]} and "
+                                     f"{v['n_ranch']} ranch sales: {v['raw'] * 100:+.1f}% to "
+                                     f"within about {v['se'] * 100:.1f}%; counted as "
+                                     f"{v['value'] * 100:+.1f}% after allowing for that "
+                                     "uncertainty"),
+                              is_fallback=False))
+
     Lc = flines.get("condition")
     cview = _line_view("condition", Lc) if Lc else {}
     cview["steps"] = {}

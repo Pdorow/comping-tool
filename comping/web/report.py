@@ -26,12 +26,12 @@ LINE = {"time": "Market movement since sale", "gla": "Size", "bath_full": "Full 
         "attachment": "Attached home"}
 # feature rows of the grid: (label, adjustment-line key, how to show the fact)
 ROWS = [
-    ("Size above ground", "gla", lambda c, x: _sf(c.get("gla_sf"))),
+    ("Size", "gla", lambda c, x: _size(c, x)),
     ("Bedrooms", None, lambda c, x: _n(c.get("beds"))),
     ("Full baths", "bath_full", lambda c, x: _n(c.get("baths_full"))),
     ("Half baths", "bath_half", lambda c, x: _n(c.get("baths_half"))),
     ("Finished basement", "bsmt_finish", lambda c, x: _bsmt(c, x)),
-    ("Garage", "garage_stall", lambda c, x: _garage(c)),
+    ("Garage", "garage_stall", lambda c, x: _garage(c, x)),
     ("Year built", None, lambda c, x: _n(c.get("year_built"), plain=True)),
     ("Kind of home", "attachment", lambda c, x: KIND.get(c.get("attachment") or "", "–")),
     ("Condition", "cond", lambda c, x: COND.get(x.get("condition") or "", "–")),
@@ -72,13 +72,29 @@ def _sf(v: Any, zero: Optional[str] = None) -> str:
 
 
 BSMT_TAG = {"owner": "your figure", "stated": "per listing", "listing": "per listing",
-            "photos": "per photos", "estimate": "estimated"}
+            "photos": "per photos", "estimate": "estimated",
+            "assumed": "not on record, assumed typical"}
+
+
+def _size(c: dict, x: dict) -> str:
+    """The size with its basis in plain words: above ground, or a total that
+    includes the finished lower level."""
+    x = x or {}
+    v = x.get("gla_sf") if x.get("gla_sf") is not None else c.get("gla_sf")
+    if v is None:
+        return "–"
+    basis = x.get("gla_basis") or c.get("gla_basis")
+    if basis == "total":
+        return f"{float(v):,.0f} sq ft including finished lower level"
+    return f"{float(v):,.0f} sq ft above ground"
 
 
 def _bsmt(c: dict, x: dict) -> str:
     """A comp's finished basement as the run used it, with where it came from
     when that is not the record; this house's own figure plain."""
     src = (x or {}).get("bsmt_source") or {}
+    if (x or {}).get("size_basis") == "total":
+        return "Counted in the size"
     if src:
         v = src.get("sf")
         tag = BSMT_TAG.get(src.get("basis"))
@@ -93,13 +109,17 @@ def _bsmt(c: dict, x: dict) -> str:
     return _sf(c.get("bsmt_finished_sf"), zero="None")
 
 
-def _garage(c: dict) -> str:
-    n, t = c.get("garage_stalls"), c.get("garage_type")
+def _garage(c: dict, x: Optional[dict] = None) -> str:
+    x = x or {}
+    n = x.get("garage_stalls") if x.get("garage_stalls") is not None else c.get("garage_stalls")
+    t = c.get("garage_type")
     if n is None:
         return "–"
+    tail = " (not on record, assumed)" if (x.get("garage_source") or {}).get(
+        "basis") == "assumed" else ""
     if int(n) == 0 or t == "none":
-        return "None"
-    return f"{int(n)}-car" + (f" {str(t).replace('_', ' ')}" if t else "")
+        return "None" + tail
+    return f"{int(n)}-car" + (f" {str(t).replace('_', ' ')}" if t else "") + tail
 
 
 def _street(a: Any) -> str:
@@ -265,6 +285,8 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
             ("Most to pay to wholesale", mao.get("wholesale"))] if v is not None)
         prov += "".join(f'<p class="flag"><strong>Check this value.</strong> {_e(c["text"])}.</p>'
                         for c in out.get("sanity") or [] if c.get("failed"))
+        prov += "".join(f'<p class="flag"><strong>Worth a second look.</strong> {_e(c["text"])}.</p>'
+                        for c in out.get("sanity") or [] if c.get("warned"))
         parts.append(f"""<section class="value">
 <div><p class="label">{_e(label + finish)}</p><p class="figure">{_usd(b.get('point'))}</p>
 <p class="range">Likely between <strong>{_k(b.get('low'))}</strong> and

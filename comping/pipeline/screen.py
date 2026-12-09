@@ -11,6 +11,7 @@ import re
 from datetime import date
 from typing import Optional
 
+from comping import sizes
 from comping.compute import effective_contract_date, months_between
 from comping.models import CONDITIONS, Comp, Subject
 
@@ -100,12 +101,13 @@ def screen_one(comp: Comp, subject: Subject, premise: str,
     if comp.crosses_boundary and comp.location_adj_usd is None:
         return "rejected", "R4 crosses a boundary with no supported location adjustment"
     # R5
-    sg = subject.valued_characteristics(premise).gla_sf
-    cg = comp.characteristics.gla_sf
+    sg, cg, basis = sizes.pair(subject.valued_characteristics(premise), comp.characteristics)
+    on = " total finished (incl. lower level)" if basis == sizes.TOTAL else ""
     if sg is None or cg is None:
         support.append("R5 GLA unknown, cannot check the +/-25% band")
     elif sg > 0 and abs(cg - sg) / sg > gla_band:
-        support.append(f"R5 GLA {cg:g} sf is outside +/-{gla_band:.0%} of the subject's {sg:g} sf")
+        support.append(f"R5 GLA {cg:g} sf{on} is outside +/-{gla_band:.0%} of the subject's "
+                       f"{sg:g} sf{on}")
     # condition at sale
     if comp.condition is None:
         if premise == "arv":

@@ -159,6 +159,21 @@ def tight_ladder() -> list[tuple[float, float, int]]:
     return steps
 
 
+def band_size(ps_size: Optional[float], owner_gla: Optional[float],
+              owner_bsmt: Optional[float]) -> tuple[Optional[float], str]:
+    """(size for the sq ft band, basis). When PropStream's size for the subject
+    equals the owner's above-ground size plus finished basement (and not the
+    above-ground alone), PropStream sizes in this market count the finished
+    lower level: the band then uses that total, so neighbors are compared like
+    with like. Otherwise the owner's size, else PropStream's."""
+    from comping import sizes
+    if (ps_size and owner_gla and owner_bsmt
+            and ps_size > owner_gla * (1 + 2 * sizes.MATCH)
+            and abs(ps_size - (owner_gla + owner_bsmt)) <= sizes.MATCH * (owner_gla + owner_bsmt)):
+        return owner_gla + owner_bsmt, "total"
+    return (owner_gla or ps_size), "above_grade"
+
+
 def usable_sales(rows: list[dict], subject: dict, pct: float) -> list[dict]:
     """Distinct sold rows that can be comps: the subject's kind (never another
     kind), size known, and inside +/-pct of the subject's size (any known size
@@ -169,7 +184,9 @@ def usable_sales(rows: list[dict], subject: dict, pct: float) -> list[dict]:
     for r in sold_sales(rows, subject.get("id")):
         if mapper.is_same_kind(r, None, kind) is False:
             continue
-        sf = _row_num(r, "livingSquareFeet", "squareFeet")
+        sf = (_row_num(r, "squareFeet", "livingSquareFeet")
+              if subject.get("size_basis") == "total"
+              else _row_num(r, "livingSquareFeet", "squareFeet"))
         if not sf:
             continue
         if gla and abs(sf - gla) / gla > pct:
@@ -202,7 +219,9 @@ def rank_rows(rows: list[dict], subject: dict, max_n: int) -> list[dict]:
                 bonus = 1.0
             elif sub and str(r.get("subdivision") or "").strip().lower() == sub:
                 bonus = 0.5
-        sf = _row_num(r, "livingSquareFeet", "squareFeet")
+        sf = (_row_num(r, "squareFeet", "livingSquareFeet")
+              if subject.get("size_basis") == "total"
+              else _row_num(r, "livingSquareFeet", "squareFeet"))
         d = mapper._num(r.get("distanceFromSubject"))
         d = d if d is not None else mapper.haversine_mi(
             lat, lon, _row_num(r, "latitude"), _row_num(r, "longitude"))
@@ -704,8 +723,13 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
     sid = run.search_address(address)
     subj = mapper.subject_from_detail(run.rec.details[sid])
     gla = subj.characteristics.gla_sf
-    user_gla = mapper._num((((extra or {}).get("subject") or {}).get("characteristics") or {})
-                           .get("gla_sf"))
+    uch = (((extra or {}).get("subject") or {}).get("characteristics") or {})
+    user_gla = mapper._num(uch.get("gla_sf"))
+    band_gla, size_basis = band_size(gla, user_gla, mapper._num(uch.get("bsmt_finished_sf")))
+    if size_basis == "total":
+        run.log(f"subject size: PropStream {gla:g} sq ft is your {user_gla:g} above ground plus "
+                f"finished basement, so PropStream sizes here count the lower level: the sq ft "
+                f"band uses {band_gla:g}")
     if user_gla:
         if gla and abs(user_gla - gla) > 1:
             run.log(f"subject GLA: PropStream {gla:g}, using {user_gla:g} from --extra")
@@ -714,8 +738,11 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
         gla = user_gla
     if not gla:
         gla = assessor_subject_gla(run.rec.details[sid], run.log)
+    if size_basis == "total":
+        gla = band_gla
     kind = mapper.subject_kind(mapper.classify_attachment(None, run.rec.details[sid], None)[0])
     subject = {"id": sid, "gla": gla, "lat": subj.lat, "lon": subj.lon, "kind": kind,
+               "size_basis": size_basis,
                "address": subj.address, "parcel": subj.parcel_id,
                "subdivision": subj.subdivision}
     if kind == "condo":

@@ -229,7 +229,7 @@ def test_photo_reads_only_for_used_comps_that_lack_one_and_are_saved(store):
     assert len(calls) == n                       # saved: never paid for twice
 
 
-def test_unknown_with_no_evidence_stays_unadjusted_and_flagged(store):
+def test_unknown_with_no_evidence_is_assumed_typical_and_flagged(store):
     deal = arv_deal()
     for k in ("characteristics", "post_rehab"):
         deal["subject"][k]["bsmt_finished_sf"] = 400
@@ -237,8 +237,14 @@ def test_unknown_with_no_evidence_stays_unadjusted_and_flagged(store):
         c["characteristics"]["bsmt_finished_sf"] = None
         c["remarks"] = None
     out = run_deal(_be(deal), store, rater=FakeRater(), rate=False)
-    assert any("not adjusted because a record does not show it: bsmt_finish" in f
-               for f in out["flags"])
+    assert {s["basis"] for s in out["comp_basements"].values()} == {"assumed"}
+    assert not any("not adjusted because a record does not show it: bsmt_finish" in f
+                   for f in out["flags"])
+    assert any(f.startswith("Not on record, so assumed typical for the area") and
+               "no finished basement" in f for f in out["flags"])
+    b = out["arv"] or out["market_as_is"]
+    line = next(ln for ln in b["comps"][0]["lines"] if ln["line"] == "bsmt_finish")
+    assert line["amount"] > 0                    # this house's 400 sq ft is credited
 
 
 # ------------------------------------------------------------ the override control

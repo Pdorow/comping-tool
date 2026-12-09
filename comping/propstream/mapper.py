@@ -12,6 +12,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from comping.attachment import classify as classify_attachment, is_condo_twin
+from comping import sizes
 from comping.models import Characteristics, Comp, Subject
 
 CENTRAL = ZoneInfo("America/Chicago")
@@ -196,10 +197,16 @@ def characteristics_from(row: Optional[dict], detail: Optional[dict]) -> Charact
         lot_ac = round(lsf / 43560.0, 4) if lsf else None
     beds = _num(_first(detail.get("bedrooms"), row.get("bedrooms")))
     yb = _num(_first(detail.get("yearBuilt"), row.get("yearBuilt")))
-    gla = _num(_first(detail.get("livingSquareFeet"), row.get("livingSquareFeet"),
-                      detail.get("squareFeet"), row.get("squareFeet")))
+    liv = _num(_first(detail.get("livingSquareFeet"), row.get("livingSquareFeet")))
+    sq = _num(_first(detail.get("mlsSquareFeet"), detail.get("squareFeet"),
+                     row.get("squareFeet")))
+    if liv:     # public-record living area: above grade; a bigger MLS size is a total
+        gla, basis = liv, sizes.ABOVE
+        tot = sq if sq and sq > liv * sizes.MLS_OVER else None
+    else:       # an MLS size alone: its basis is settled per market (build_deal)
+        gla, basis, tot = sq, ("mls" if sq else None), None
     return Characteristics(
-        gla_sf=gla,
+        gla_sf=gla, gla_basis=basis, total_finished_sf=tot,
         beds=int(beds) if beds is not None else None,
         baths_full=full, baths_half=half,
         bsmt_total_sf=_num(_first(detail.get("basementSquareFeet"), row.get("basementSquareFeet"))),
@@ -249,6 +256,25 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
         if out.get(k) is not None:
             out[k] = int(out[k])
     merged = Characteristics(**{**ch.__dict__, **{k: out.get(k) for k in MERGE_FACTS}})
+    if src.get("gla_sf") == ASSESSOR_SOURCE and merged.gla_sf is not None:
+        # the assessor's size: above grade, unless it is the same figure as an
+        # MLS size whose basis is not settled (then it shares that basis)
+        same = (ch.gla_sf and abs(merged.gla_sf - ch.gla_sf) <= sizes.MATCH * ch.gla_sf)
+        tot = ch.total_finished_sf
+        if (ch.gla_basis == sizes.ABOVE and ch.gla_sf and tot
+                and merged.gla_sf > ch.gla_sf * sizes.MLS_OVER
+                and abs(merged.gla_sf - tot) < abs(merged.gla_sf - ch.gla_sf)):
+            # nearer the MLS total than the public-record living area: this
+            # assessor figure counts the finished lower level (2265 Innsbrooke:
+            # 2,685 against 2,293 living and a 2,718 MLS total), so the living
+            # area stays the above-grade size and the assessor figure is a total
+            merged.total_finished_sf = max(merged.gla_sf, ch.total_finished_sf or 0)
+            merged.gla_sf, merged.gla_basis = ch.gla_sf, sizes.ABOVE
+            src["gla_sf"] = ps_src.get("gla_sf", "PropStream")
+        elif not (ch.gla_basis == "mls" and same):
+            merged.gla_basis = sizes.ABOVE
+            if ch.gla_basis == "mls" and ch.gla_sf and ch.gla_sf > merged.gla_sf * sizes.MLS_OVER:
+                merged.total_finished_sf = ch.gla_sf
     return merged, src
 
 
@@ -855,7 +881,9 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
         else:
             ch = c.characteristics
             out.append({"date": c.closing_date.isoformat(), "price": c.sale_price,
-                        "gla_sf": ch.gla_sf, "beds": ch.beds, "baths_full": ch.baths_full,
+                        "gla_sf": ch.gla_sf, "gla_basis": ch.gla_basis,
+                        "total_finished_sf": ch.total_finished_sf,
+                        "beds": ch.beds, "baths_full": ch.baths_full,
                         "baths_half": ch.baths_half, "garage_stalls": ch.garage_stalls,
                         "bsmt_finished_sf": ch.bsmt_finished_sf, "condition": None,
                         "year_built": ch.year_built, "lot_acres": ch.lot_acres,
@@ -1020,6 +1048,47 @@ def _same_town(a: Optional[str], b: Optional[str]) -> bool:
     return not a or not b or a.strip().lower() == b.strip().lower()
 
 
+def size_pairs(capture: dict) -> list[tuple[float, float]]:
+    """(public-record living area, PropStream size) for every sale with both."""
+    details = _details(capture)
+    out = []
+    for r in dedupe_rows(_all_rows(capture)):
+        d = details.get(_pid(r, None)) or {}
+        liv = _num(_first(d.get("livingSquareFeet"), r.get("livingSquareFeet")))
+        sq = _num(_first(d.get("mlsSquareFeet"), d.get("squareFeet"), r.get("squareFeet")))
+        if liv and sq:
+            out.append((liv, sq))
+    return out
+
+
+def settle_size_basis(deal: dict, capture: dict, sdetail: dict, owner_ch: dict) -> None:
+    """Decide from the data whether this market's MLS sizes (a PropStream size
+    with no public-record living area beside it) count the finished lower
+    level (comping.sizes.mls_totals_evidence), and mark every such size: total
+    when they do, above-grade when they do not. The owner's size is above
+    grade. Records the decision in deal["size_basis"]."""
+    ps = _num(_first(sdetail.get("mlsSquareFeet"), sdetail.get("squareFeet")))
+    og, of = _num(owner_ch.get("gla_sf")), _num(owner_ch.get("bsmt_finished_sf"))
+    hit, why = sizes.mls_totals_evidence(size_pairs(capture), (og, of, ps))
+    to = sizes.TOTAL if hit else sizes.ABOVE
+
+    def fix(ch: dict) -> None:
+        if isinstance(ch, dict) and ch.get("gla_basis") == "mls":
+            ch["gla_basis"] = to
+
+    sch = (deal.get("subject") or {}).get("characteristics") or {}
+    if og:
+        sch["gla_basis"] = sizes.ABOVE          # the owner's figure is above ground
+        if hit and ps and ps > og * sizes.MLS_OVER:
+            sch["total_finished_sf"] = ps if not of else sch.get("total_finished_sf")
+    fix(sch)
+    for c in (deal.get("candidates") or []) + (deal.get("reserve_candidates") or []):
+        fix(c.get("characteristics"))
+    for a in deal.get("area_sales") or []:
+        fix(a)
+    deal["size_basis"] = {"mls_sizes_are_totals": hit, "evidence": why}
+
+
 def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str,
                effective_date, photo_dir: Optional[str] = None,
                extra: Optional[dict] = None, assessor: Optional[dict] = None) -> dict:
@@ -1125,6 +1194,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
         deal["reserve_candidates"] = reserve
     deal["condition_fallbacks"] = condition_fallbacks(capture, deal["candidates"] + reserve,
                                                       assessor)
+    settle_size_basis(deal, capture, details[sid], xch if isinstance(xch, dict) else {})
     if diffs:
         deal["subject_record_differences"] = diffs
     if srec and srec.get("found", True):

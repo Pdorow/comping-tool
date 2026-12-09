@@ -156,8 +156,65 @@ def _src(basis: str, sf: Optional[float], how: str, **extra) -> dict:
     return {"basis": basis, "sf": sf, "note": note, **extra}
 
 
+def mls_lower_level(ch) -> Optional[float]:
+    """Finished lower level implied by an MLS total beside a public-record
+    above-ground size, or None."""
+    t, g = getattr(ch, "total_finished_sf", None), ch.gla_sf
+    if t and g and getattr(ch, "gla_basis", None) == "above_grade" and t > g * 1.03:
+        return float(t - g)
+    return None
+
+
+def typical_features(area_sales: list, attachment: Optional[str]) -> dict:
+    """What is typical for the area, for a comp whose record, listing and
+    photos say nothing: the most common finished-basement status and garage
+    size among area sales that show them (at least 5); with no such data, a
+    detached house is taken as an unfinished basement and a 2-car garage.
+    {"bsmt_sf", "bsmt_why", "garage", "garage_why"}; None where nothing fits."""
+    out = {"bsmt_sf": None, "bsmt_why": "", "garage": None, "garage_why": ""}
+    sales = [a for a in area_sales or [] if isinstance(a, dict)]
+    fin = [float(a["bsmt_finished_sf"]) for a in sales if a.get("bsmt_finished_sf") is not None]
+    if len(fin) >= 5:
+        done = sorted(v for v in fin if v > 0)
+        if len(done) * 2 > len(fin):
+            out["bsmt_sf"] = float(_round50(done[len(done) // 2]))
+        else:
+            out["bsmt_sf"] = 0.0
+        out["bsmt_why"] = f"most common among {len(fin)} area sales that show it"
+    elif attachment == "detached":
+        out["bsmt_sf"], out["bsmt_why"] = 0.0, "no area data; the usual default"
+    st = [int(a["garage_stalls"]) for a in sales if a.get("garage_stalls") is not None]
+    if len(st) >= 5:
+        out["garage"] = max(set(st), key=lambda v: (st.count(v), v))
+        out["garage_why"] = f"most common among {len(st)} area sales that show it"
+    elif attachment == "detached":
+        out["garage"], out["garage_why"] = 2, "no area data; the usual default"
+    return out
+
+
+def infer_garage(c: Comp, typical: Optional[dict], *, best_effort: bool = True) -> dict:
+    """The comp's garage stalls with their source: the record (or listing text,
+    already read by the mapper), else typical for the area (best effort only),
+    which sets c.characteristics.garage_stalls. Stored on c.garage_source."""
+    ch = c.characteristics
+    prev = getattr(c, "garage_source", None) or {}
+    if prev.get("basis") == "assumed":
+        return prev
+    if ch.garage_stalls is not None:
+        src = {"basis": "record", "stalls": ch.garage_stalls, "note": None}
+    elif best_effort and typical and typical.get("garage") is not None:
+        n = int(typical["garage"])
+        ch.garage_stalls = n
+        src = {"basis": "assumed", "stalls": n,
+               "note": f"Garage not on record; assumed {n}-car ({typical.get('garage_why')})"}
+    else:
+        src = {"basis": "unknown", "stalls": None, "note": "Garage not known: not adjusted"}
+    c.garage_source = src
+    return src
+
+
 def infer(c: Comp, *, owner_sf: Optional[float] = None, photos: Optional[dict] = None,
-          best_effort: bool = True) -> dict:
+          best_effort: bool = True, typical: Optional[dict] = None) -> dict:
     """The comp's finished basement figure with its source. Sets
     c.characteristics.bsmt_finished_sf (only where the evidence allows) and
     returns the source dict (also stored on c.bsmt_source).
@@ -190,6 +247,15 @@ def infer(c: Comp, *, owner_sf: Optional[float] = None, photos: Optional[dict] =
         if fp:
             sf = min(sf, fp)
         src = _src("stated", sf, "stated in the listing", evidence=lst["evidence"])
+    elif mls_lower_level(ch) is not None:
+        # the MLS total less the public-record above-ground size is the finished
+        # lower level the listing counted
+        sf = mls_lower_level(ch)
+        if fp:
+            sf = min(sf, fp)
+        src = _src("stated", float(_round50(sf)),
+                   f"MLS total {ch.total_finished_sf:,.0f} sq ft less "
+                   f"{ch.gla_sf:,.0f} above ground")
     elif says_finished:
         share = (pr["finished_share"] if pr and pr["status"] in ("finished", "partly_finished")
                  and pr["finished_share"] else
@@ -213,6 +279,12 @@ def infer(c: Comp, *, owner_sf: Optional[float] = None, photos: Optional[dict] =
                                          else PARTLY_SHARE)
         src = _src("estimate", float(_round50(share * fp)), "estimated from listing photos",
                    share=share)
+    elif typical and typical.get("bsmt_sf") is not None:
+        t = float(typical["bsmt_sf"])
+        src = {"basis": "assumed", "sf": t, "note":
+               ("Finished basement not on record; assumed none" if t == 0 else
+                f"Finished basement not on record; assumed about {t:,.0f} sq ft")
+               + f" ({typical.get('bsmt_why')})"}
     else:
         src = _src("unknown", None, "no record and nothing in the listing or photos")
     if contradicted:
@@ -227,7 +299,7 @@ def needs_photo_read(c: Comp, photos: Optional[dict]) -> bool:
     """A comp whose basement is still unknown, has saved photos and no basement
     read yet: worth one low-cost photo look."""
     src = getattr(c, "bsmt_source", None) or {}
-    if src.get("basis") not in ("unknown", None) and not (
+    if src.get("basis") not in ("unknown", "assumed", None) and not (
             src.get("basis") == "estimate" and "photos" not in src.get("note", "")):
         return False
     return bool(c.photo_paths) and photo_read(photos) is None

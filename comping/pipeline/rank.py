@@ -15,6 +15,8 @@ comp ranked where it did:
 """
 from __future__ import annotations
 
+from comping import sizes
+
 from datetime import date
 
 from comping.compute import bracketing, effective_contract_date, months_between
@@ -50,7 +52,8 @@ def score_comp(comp: Comp, subject: Subject, premise: str,
 
     sch, cch = subject.valued_characteristics(premise), comp.characteristics
     diff = 0
-    if sch.gla_sf and cch.gla_sf is not None and abs(cch.gla_sf - sch.gla_sf) / sch.gla_sf > GLA_SAME_BAND:
+    s_sf, c_sf, _ = sizes.pair(sch, cch)
+    if s_sf and c_sf is not None and abs(c_sf - s_sf) / s_sf > GLA_SAME_BAND:
         diff += 1
     for attr in ("baths_full", "baths_half", "bsmt_finished_sf", "garage_stalls"):
         sv, cv = getattr(sch, attr), getattr(cch, attr)

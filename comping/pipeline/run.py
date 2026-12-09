@@ -21,6 +21,7 @@ from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Callable, Optional
 
+from comping import sizes
 from comping.compute import (apply_caps, base_grade, bracketing, build_row,
                              effective_contract_date, gross_flags, mao,
                              monthly_medians, months_between, reconcile,
@@ -260,7 +261,8 @@ def _default_feature_rates(deal: dict, rt, info: dict) -> None:
         level = statistics.median(float(c["sale_price"]) for c in cands)
     if not ppsf:
         pp = [float(c["sale_price"]) / float(g) for c in cands
-              if (g := (c.get("characteristics") or {}).get("gla_sf"))]
+              if (g := (c.get("characteristics") or {}).get("gla_sf"))
+              and (c.get("characteristics") or {}).get("gla_basis") != "total"]
         ppsf = statistics.median(pp) if pp else None
     lines = info.setdefault("lines", {})
 
@@ -299,12 +301,13 @@ def stored_basement_read(store, c: Comp) -> Optional[dict]:
     return b["rating"] if b else None
 
 
-def apply_basements(comps: list[Comp], store, record: dict, *, best_effort: bool) -> dict:
+def apply_basements(comps: list[Comp], store, record: dict, *, best_effort: bool,
+                    typical: Optional[dict] = None) -> dict:
     """Finished basement figure and source for every comp (comping.pipeline.
     basement.infer). `record` holds each comp's figure as the records gave it,
     so this can be applied again after new photo reads. The owner's own figure
     wins in every mode; the rest is best effort only."""
-    from comping.pipeline.basement import infer
+    from comping.pipeline.basement import infer, infer_garage
     out = {}
     for c in comps:
         if c.characteristics is None or not c.comp_id:
@@ -318,7 +321,8 @@ def apply_basements(comps: list[Comp], store, record: dict, *, best_effort: bool
             except (TypeError, ValueError):
                 sf = None
         out[c.comp_id] = infer(c, owner_sf=sf, photos=stored_basement_read(store, c),
-                               best_effort=best_effort)
+                               best_effort=best_effort, typical=typical)
+        infer_garage(c, typical, best_effort=best_effort)
     return out
 
 
@@ -346,13 +350,36 @@ def basement_notes(srcs: dict, comps: list[Comp]) -> list[str]:
     by = {c.comp_id: (c.address or c.comp_id).split(",")[0] for c in comps}
     groups: dict = {}
     for cid, s in srcs.items():
-        if s.get("basis") in ("stated", "listing", "photos", "estimate", "owner"):
+        if s.get("basis") in ("stated", "listing", "photos", "estimate", "owner", "assumed"):
             groups.setdefault(s["basis"], []).append(f"{by.get(cid, cid)} ({s['note']})")
     label = {"owner": "your figure", "stated": "size stated in the listing",
              "listing": "the listing says there is no finished basement",
              "photos": "the photos show no finished basement",
-             "estimate": "estimated (less weight, wider range)"}
+             "estimate": "estimated (less weight, wider range)",
+             "assumed": "not on record, assumed typical for the area (less weight)"}
     return [f"finished basement, {label[k]}: " + "; ".join(v) for k, v in groups.items()]
+
+
+def assumed_features_line(used: list[Comp], rows: Optional[list] = None) -> Optional[str]:
+    """One plain line naming the used comps whose basement or garage is not on
+    record and was taken as typical for the area (the basement only where it
+    was adjusted: on total finished size it is inside the size)."""
+    parts = []
+    tot = {r.comp_id for r in rows or [] if getattr(r, "size_basis", None) == sizes.TOTAL}
+    for c in used:
+        bits = []
+        bs, gs = c.bsmt_source or {}, c.garage_source or {}
+        if bs.get("basis") == "assumed" and c.comp_id not in tot:
+            bits.append("no finished basement" if not bs.get("sf")
+                        else f"about {bs['sf']:,.0f} sq ft finished basement")
+        if gs.get("basis") == "assumed":
+            bits.append(f"{gs['stalls']}-car garage")
+        if bits:
+            parts.append(f"{(c.address or c.comp_id).split(',')[0]} ({', '.join(bits)})")
+    if not parts:
+        return None
+    return ("Not on record, so assumed typical for the area and adjusted against this "
+            "house's real figures, with less weight: " + "; ".join(parts))
 
 
 def assume_conditions(comps: list[Comp]) -> list[str]:
@@ -403,14 +430,14 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     unadj: frozenset = frozenset()
     if be:
         rt0, info0 = _rates(deal, eff, max_months=12, area_sales=area_sales, trend=trend,
-                            subject_gla=subject.valued_characteristics(premise).gla_sf)
+                            subject_gla=sizes.above(subject.valued_characteristics(premise)))
         unadj = frozenset(l for l in PROPERTY_LINES if rt0.get(l) is None)
         res["unadjusted_lines"] = sorted(unadj)
         res["unadjusted_estimates"] = {l: (info0.get("lines") or {}).get(l) or {} for l in unadj}
     elif provisional:
         rt0, info0 = _rates(deal, eff, max_months=12, area_sales=area_sales,
                                       trend=trend,
-                                      subject_gla=subject.valued_characteristics(premise).gla_sf)
+                                      subject_gla=sizes.above(subject.valued_characteristics(premise)))
         unadj = frozenset(l for l in ("bath_full", "bath_half", "bsmt_finish", "garage_stall")
                           if rt0.get(l) is None)
         res["unadjusted_lines"] = sorted(unadj)
@@ -434,7 +461,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     if sa in ("detached", "zero_lot_line") and others:
         rt_a = rt0 if (provisional or be) else _rates(
             deal, eff, max_months=12, area_sales=area_sales, trend=trend,
-            subject_gla=subject.valued_characteristics(premise).gla_sf)[0]
+            subject_gla=sizes.above(subject.valued_characteristics(premise)))[0]
         same_n = len(eligible) - len(others)
         if rt_a.get("attached") is None and be and same_n < min_comps:
             res["flags"].append(
@@ -480,7 +507,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         ages = [months_between(_contract(c), eff) for c in used]
         rt, info = _rates(deal, eff, max_months=max(ages), area_sales=area_sales,
                                     trend=trend,
-                                    subject_gla=subject.valued_characteristics(premise).gla_sf)
+                                    subject_gla=sizes.above(subject.valued_characteristics(premise)))
         rows, errors = [], []
         for c in used:
             try:
@@ -512,6 +539,17 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         status[c.comp_id] = {"status": "used", "reason": None}
     res["used"] = used
     res["rows"] = rows
+    on_tot = [c for c, r in zip(used, rows) if r.size_basis == sizes.TOTAL]
+    if on_tot:
+        res["size_on_totals"] = [c.comp_id for c in on_tot]
+        res["flags"].append(
+            f"{len(on_tot)} comp(s) compared on total finished size, because their "
+            "above-ground size is not on record: "
+            + ", ".join(f"{c.address.split(',')[0]} ({sizes.describe(c.characteristics)})"
+                        for c in on_tot)
+            + "; this house is compared at its above-ground size plus finished basement, "
+            "and their finished basement is inside that size, so it is not adjusted "
+            "separately (slightly less weight)")
     for r in rows:
         if (r.months or 0) > 12 and not any(gl.line == "time" for gl in r.lines):
             res["flags"].append(
@@ -625,9 +663,10 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         why1 = why1 + ["attachment difference left unadjusted (no measured attached rate): "
                        "cap C" + ("" if change else " (no change)")]
     if be:
-        sg = subject.valued_characteristics(premise).gla_sf
-        wide = [c for c in used if sg and c.characteristics.gla_sf
-                and abs(c.characteristics.gla_sf - sg) / sg > GLA_BAND]
+        _sv = subject.valued_characteristics(premise)
+        wide = [c for c in used
+                if (lambda s_, c_: s_ and c_ and abs(c_ - s_) / s_ > GLA_BAND)(
+                    *sizes.pair(_sv, c.characteristics)[:2])]
         if wide:
             res["size_widened"] = [c.comp_id for c in wide]
             res["flags"].append(
@@ -693,6 +732,7 @@ def widened_line(n_close: int, used: list[Comp], eff: date) -> str:
 
 
 SANITY_GAP = 0.20          # a value more than 20% from what a check implies fails it
+SANITY_WARN = 0.10         # 10-20% away: a warning line, no grade cap
 
 
 def _gap_text(gap: float, what: str) -> str:
@@ -713,6 +753,7 @@ def sanity_checks(point: float, subject: Subject, comps: list[Comp], res: dict, 
         gap = (point - float(est)) / float(est)
         out.append({"name": "estimate", "implied": float(est), "gap_pct": round(gap * 100, 1),
                     "failed": abs(gap) > SANITY_GAP,
+                    "warned": SANITY_WARN <= abs(gap) <= SANITY_GAP,
                     "text": _gap_text(gap, f"PropStream's estimate of ${float(est):,.0f}")})
     rt = res.get("rates")
     tr = rt.get("time") if rt is not None else None
@@ -732,22 +773,30 @@ def sanity_checks(point: float, subject: Subject, comps: list[Comp], res: dict, 
             gap = (point - med) / med
             out.append({"name": "same_building", "implied": round(med), "n": len(same_b),
                         "gap_pct": round(gap * 100, 1), "failed": abs(gap) > SANITY_GAP,
+                    "warned": SANITY_WARN <= abs(gap) <= SANITY_GAP,
                         "text": _gap_text(gap, f"what {len(same_b)} recent sale(s) in the same "
                                                f"building suggest (${med:,.0f})")})
-    kin = [c for c in comps if ok_sale(c) and c.characteristics.gla_sf
+    kin = [c for c in comps if ok_sale(c) and sizes.pair(sc, c.characteristics)[1]
            and months_between(c.closing_date, eff) <= 12
            and ((kind == "condo") == (c.characteristics.attachment == "condo"))
            and (res.get("screen", {}).get(c.comp_id) or {}).get("status") in ("used", "support_only")]
     scond = subject.valued_condition(premise)
     if scond and not deal.get("_assumed_subject_condition"):
         kin = [c for c in kin if c.condition == scond]   # raw $/sf only means much like for like
-    if len(kin) >= 3 and sc.gla_sf and point and premise == "as_is":
-        ppsf = statistics.median(float(c.sale_price) / float(c.characteristics.gla_sf) for c in kin)
-        implied = ppsf * float(sc.gla_sf)
+    if len(kin) >= 3 and point and premise == "as_is":
+        # each sale's $/sf on the same size basis as this house's (above ground
+        # with above ground, total with total), times this house's size
+        per = []
+        for c in kin:
+            s_sf, c_sf, _b = sizes.pair(sc, c.characteristics)
+            per.append((float(c.sale_price) / c_sf, float(c.sale_price) / c_sf * s_sf))
+        ppsf = statistics.median(p for p, _i in per)
+        implied = statistics.median(i for _p, i in per)
         gap = (point - implied) / implied
         out.append({"name": "price_per_sf", "implied": round(implied), "n": len(kin),
                     "ppsf": round(ppsf), "gap_pct": round(gap * 100, 1),
                     "failed": abs(gap) > SANITY_GAP,
+                    "warned": SANITY_WARN <= abs(gap) <= SANITY_GAP,
                     "text": _gap_text(gap, f"the median ${ppsf:,.0f} a sq ft of {len(kin)} "
                                            "nearby sales of the same kind (times this "
                                            "home's size)")})
@@ -944,6 +993,9 @@ def _comp_rows(res: dict) -> list[dict]:
             "concessions_usd": c.concessions_usd,
             "bsmt_finished_sf": c.characteristics.bsmt_finished_sf,
             "bsmt_source": c.bsmt_source,
+            "gla_sf": c.characteristics.gla_sf, "gla_basis": c.characteristics.gla_basis,
+            "size_basis": r.size_basis,
+            "garage_stalls": c.characteristics.garage_stalls, "garage_source": c.garage_source,
         })
     return out
 
@@ -1236,7 +1288,9 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     notes.extend(rate_candidates(comps, store, rate=rate, rater=rater))
     bsmt_record = {c.comp_id: c.characteristics.bsmt_finished_sf for c in comps
                    if c.characteristics is not None}
-    bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be)
+    from comping.pipeline.basement import typical_features
+    typical = typical_features(area_sales, subject.valued_characteristics(premise).attachment)
+    bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be, typical=typical)
     fallbacks = apply_condition_fallbacks(comps, deal.get("condition_fallbacks") or {})
     if be:
         assumed = assume_conditions(comps)
@@ -1288,17 +1342,23 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
             if c.comp_id and c.comp_id not in seen:
                 c.from_reserve = True
                 pool.append(c)
-        sg = subject.valued_characteristics(premise).gla_sf
+        sch_v = subject.valued_characteristics(premise)
+        sg = sizes.above(sch_v) or sizes.total(sch_v)
         added: list[Comp] = []
         step_used = None
         for months, band in WIDEN_STEPS:
             have = {c.comp_id for c in added}
+            def fits(c: Comp) -> bool:
+                s_sf, c_sf, _b = sizes.pair(sch_v, c.characteristics)
+                return sg is None or bool(s_sf and c_sf and abs(c_sf - s_sf) / s_sf <= band)
+
+            def gap(c: Comp) -> float:
+                s_sf, c_sf, _b = sizes.pair(sch_v, c.characteristics)
+                return abs((c_sf or 0) - (s_sf or 0)) / (s_sf or 1)
+
             pick = [c for c in pool if c.comp_id not in have and c.closing_date
-                    and months_between(c.closing_date, eff) <= months
-                    and (sg is None or (c.characteristics.gla_sf
-                                        and abs(c.characteristics.gla_sf - sg) / sg <= band))]
-            pick.sort(key=lambda c: (c.distance_mi if c.distance_mi is not None else 99,
-                                     abs((c.characteristics.gla_sf or 0) - (sg or 0))))
+                    and months_between(c.closing_date, eff) <= months and fits(c)]
+            pick.sort(key=lambda c: (c.distance_mi if c.distance_mi is not None else 99, gap(c)))
             pick = pick[:max(0, RESERVE_MAX - len(added))]
             if not pick:
                 continue
@@ -1310,7 +1370,7 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                 bsmt_record[c.comp_id] = c.characteristics.bsmt_finished_sf
             comps.extend(pick)
             added.extend(pick)
-            bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be)
+            bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be, typical=typical)
             deal["_widened"] = {"months": months, "band": band}
             main, provisional, secondary, sec_provisional = value_all()
             step_used = (months, band)
@@ -1343,12 +1403,15 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
             notes.append(f"basement photo reads: {got['calls']} new "
                          f"(about ${got['cost_usd']:.2f})"
                          + (f"; failed: {', '.join(got['failed'])}" if got["failed"] else ""))
-            bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be)
+            bsmt_src = apply_basements(comps, store, bsmt_record, best_effort=be, typical=typical)
             main, provisional, secondary, sec_provisional = value_all()
         elif need:
             notes.append(f"{len(need)} used comp(s) have no basement read from photos "
                          "(photo reading off or no key)")
     notes.extend(basement_notes(bsmt_src, comps))
+    line = assumed_features_line(main.get("used") or [], main.get("rows") or [])
+    if line and main.get("ok"):
+        main["flags"].append(line)
     out["comp_basements"] = bsmt_src
     if sec_provisional:
         notes.append("as-is value PROVISIONAL: a comp in it is rated from listing text or "
@@ -1450,6 +1513,9 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
     checks = sanity_checks(recon.point, subject, comps, main, deal, eff, premise)
     out["sanity"] = checks
     failed = [c for c in checks if c.get("failed")]
+    for c in checks:
+        if c.get("warned"):
+            flags.append("worth a second look: " + c["text"])
     if failed:
         for c in failed:
             flags.append("sanity check: " + c["text"])

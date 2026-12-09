@@ -45,7 +45,7 @@ LOGIN_HOST = "login.propstream.com"
 LOGIN_WAIT_S = 600
 RADII = (0.5, 1.0, 2.0)
 MIN_SOLD = 10                     # (kept for reference: the old raw-row target)
-MIN_USABLE = 6                    # tight pull: usable sales wanted before stopping
+MIN_USABLE = 10                   # tight pull: usable sales wanted before stopping (sparse areas widen)
 TIGHT_MONTHS = 12
 WIDE_MONTHS = 18
 WIDE_RADIUS = 2.0
@@ -1150,10 +1150,17 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
         run.open_comparables_tab()
         run.set_data_set_both()
         sq = plan.get("sqft") or [600, 4000]
-        rows = run.apply_filters(filter_values(lo, hi, (int(sq[0]), int(sq[1])),
-                                               float(plan.get("miles") or 1.0)),
-                                 f"pilot {area['name']} {lo}..{hi}")
-        chosen, listed = bp.pick(rows, area, int(plan.get("nth") or 7), lo, hi, sid)
+        ladder = [float(m) for m in plan.get("miles_ladder") or [plan.get("miles") or 1.0]]
+        need = int(plan.get("min_qualifying") or 0)
+        for miles in ladder:          # sparse areas: widen until there are real choices
+            rows = run.apply_filters(filter_values(lo, hi, (int(sq[0]), int(sq[1])), miles),
+                                     f"pick {area['name']} {miles:g} mi {lo}..{hi}")
+            chosen, listed = bp.pick(rows, area, int(plan.get("nth") or 7), lo, hi, sid)
+            if len(listed) >= need:
+                break
+            if miles != ladder[-1]:
+                run.log(f"pick {area['name']}: {len(listed)} qualify within {miles:g} mi "
+                        f"(want {need}): widening")
         run.log(f"pilot {area['name']}: {len(sold_sales(rows, sid))} sold rows, "
                 f"{len(listed)} qualify; pick: {chosen['address'] if chosen else 'none'}")
         if chosen and photos_root is not None:
@@ -1175,6 +1182,7 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
                 run.log(f"subject photos: {len(urls)} in its sale's photo set, "
                         f"{chosen['subject_photos']} saved")
         return {"area": area["name"], "seed": area["seed"], "seed_property_id": sid,
+                "miles": miles,
                 "window": [lo.isoformat(), hi.isoformat()], "rows": len(rows),
                 "row_cap_reached": len(rows) >= ROW_CAP, "qualifying": listed,
                 "nth": int(plan.get("nth") or 7), "pick": chosen}
@@ -1257,6 +1265,9 @@ def _pilot_area(page, area: dict, plan: dict, root: Path, sel: dict, sel_path: P
         return
     if args.action_photos:
         return
+    area = dict(area, exclude=list(area.get("exclude") or []) + [
+        str(a["pick"]["address"]).split(",")[0].lower()
+        for a in sel["areas"] if a.get("pick") and a["area"] != area["name"]])
     rec = pilot_pick(page, area, plan, root / "_select", photos_root=root)
     sel["areas"] = [a for a in sel["areas"] if a["area"] != area["name"]] + [rec]
     sel_path.write_text(json.dumps(sel, indent=1, default=str))

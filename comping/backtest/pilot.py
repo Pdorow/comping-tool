@@ -32,6 +32,7 @@ def load_plan(path: Path) -> dict:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     for a in data.get("areas") or []:
         a["towns"] = [str(t).lower() for t in a.get("towns") or []]
+        a["exclude"] = [str(t).lower() for t in data.get("exclude") or []]
     return data
 
 
@@ -59,6 +60,8 @@ def why_not(r: dict, area: dict, lo: date, hi: date) -> Optional[str]:
         return "no street address"
     if any(st.startswith(t) for t in TUNED):
         return "used for tuning"
+    if any(st.startswith(str(t).lower()) for t in area.get("exclude") or ()):
+        return "already used in the back-test"
     if area.get("towns") and _city(r).lower() not in area["towns"]:
         return f"outside the area ({_city(r) or 'no city'})"
     c = mapper.comp_from(r, None)

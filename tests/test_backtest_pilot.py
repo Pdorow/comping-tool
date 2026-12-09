@@ -161,3 +161,12 @@ def test_security_stop_is_a_capture_error_and_check_raises_it():
     with pytest.raises(runner.CaptureError) as e:
         r.fail("a selector was not found")
     assert not isinstance(e.value, runner.SecurityStop)
+
+
+def test_plan_exclude_list_blocks_used_houses():
+    area = {"name": "T", "towns": ["elkhorn"], "price": (200000, 500000),
+            "exclude": ["105 oak st"]}
+    rows = [_row(i, f"{100 + i} Oak St", "Elkhorn", date(2026, 9, 1 + i), 300000) for i in range(8)]
+    chosen, listed = bp.pick(rows, area, 3, date(2026, 4, 9), date(2026, 10, 9))
+    assert "105 Oak St, Elkhorn" not in [x["address"] for x in listed]
+    assert chosen["address"].startswith("104 Oak St")

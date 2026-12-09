@@ -2,7 +2,9 @@
 
 Each deal's subject is a sold house whose price is hidden: ``actual_price`` and
 ``actual_contract_date`` sit at the top level of the deal. Leakage rules:
-- effective_date = the actual contract date;
+- effective_date = the actual contract date, or the closing date minus 30 days;
+- PropStream's estimate, the active listings and any price in the subject's
+  own listing words are hidden;
 - candidates with a contract or closing date on or after it are dropped;
 - area_sales dated on or after it are dropped;
 - time_series months after the effective month are dropped (the effective
@@ -14,8 +16,9 @@ Then run_deal runs with premise as_is and the subject's at-sale condition.
 from __future__ import annotations
 
 import copy
+import re
 import statistics
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from comping.pipeline.run import run_deal
@@ -31,14 +34,56 @@ def _norm_addr(a) -> str:
     return " ".join(str(a or "").lower().split())
 
 
-def prepare_holdout(deal: dict) -> tuple[dict, dict]:
-    """Return (deal for run_deal, leakage log)."""
+CLOSING_LEAD_DAYS = 30      # effective date = closing date minus 30 days (pilot rule)
+HIDDEN_KEYS = ("actual_price", "actual_contract_date", "actual_closing_date", "mao",
+               "subject_estimate", "actives", "subject_comp_id")
+PRICE_WORDS = re.compile(r"\$\s?\d[\d,.]*\s*[kKmM]?|\b\d{3},\d{3}\b|"
+                         r"\b(list(ed)?|asking|sold|price[ds]?)\b[^.]*\d[^.]*", re.I)
+
+
+def effective_of(deal: dict) -> Optional[date]:
+    """The hidden-answer run's effective date: the contract date when given,
+    else the closing date minus CLOSING_LEAD_DAYS (a sale closes about a month
+    after it goes under contract)."""
     eff = _d(deal.get("actual_contract_date"))
+    if eff is None and _d(deal.get("actual_closing_date")):
+        eff = _d(deal["actual_closing_date"]) - timedelta(days=CLOSING_LEAD_DAYS)
+    return eff
+
+
+def scrub_prices(text) -> Optional[str]:
+    """Listing words without any price in them (the subject's own listing must
+    not tell the run what it sold or asked for)."""
+    if not text:
+        return text
+    return re.sub(r"\s{2,}", " ", PRICE_WORDS.sub(" ", str(text))).strip()
+
+
+def _own(addr_norm: str, parcel, a, p) -> bool:
+    return bool((parcel and p == parcel) or (addr_norm and _norm_addr(a).split(",")[0]
+                                             == addr_norm.split(",")[0]))
+
+
+def prepare_holdout(deal: dict, *, best_effort: bool = False) -> tuple[dict, dict]:
+    """Return (deal for run_deal, leakage log). Hidden from the run: the sold
+    price and dates, PropStream's estimate for the subject (so its sanity check
+    is off), the active listings (seen at capture time, after the effective
+    date), every price in the subject's own listing words, and every sale that
+    closed on or after the effective date (candidates, reserve and twin-home
+    sales, area sales) or is the subject's own sale. Best effort."""
+    eff = effective_of(deal)
     if eff is None:
-        raise ValueError("back-test deal needs actual_contract_date")
+        raise ValueError("back-test deal needs actual_contract_date or actual_closing_date")
     d = copy.deepcopy(deal)
-    for k in ("actual_price", "actual_contract_date", "actual_closing_date", "mao"):
+    for k in HIDDEN_KEYS:
         d.pop(k, None)
+    if best_effort:
+        d["best_effort"] = True
+    for k in ("candidates_rejected", "area_sales_rejected"):   # display only; may hold later sales
+        d.pop(k, None)
+    subj0 = d.get("subject") or {}
+    if subj0.get("remarks"):
+        subj0["remarks"] = scrub_prices(subj0["remarks"])
     d["effective_date"] = eff.isoformat()
     d["premise"] = "as_is"
     d["purpose"] = "as_is"
@@ -49,26 +94,35 @@ def prepare_holdout(deal: dict) -> tuple[dict, dict]:
     own_id = deal.get("subject_comp_id")
     log = {"dropped_after": [], "dropped_own_sale": [], "area_sales_dropped": 0}
 
-    kept = []
-    for c in d.get("candidates") or []:
+    def keep(c: dict) -> bool:
         cid = c.get("comp_id")
         ids = c.get("source_ids") or {}
-        if ((own_id and cid == own_id) or (parcel and ids.get("parcel") == parcel)
-                or (addr and _norm_addr(c.get("address")) == addr)):
+        if ((own_id and cid == own_id) or _own(addr, parcel, c.get("address"), ids.get("parcel"))):
             log["dropped_own_sale"].append(cid)
-            continue
+            return False
         dates = [x for x in (_d(c.get("contract_date")), _d(c.get("closing_date"))) if x]
-        if any(x >= eff for x in dates):
+        if not dates or any(x >= eff for x in dates):
             log["dropped_after"].append(cid)
-            continue
-        kept.append(c)
-    d["candidates"] = kept
+            return False
+        return True
+
+    for k in ("candidates", "reserve_candidates"):
+        d[k] = [c for c in d.get(k) or [] if isinstance(c, dict) and keep(c)]
+    kept_ids = {c.get("comp_id") for k in ("candidates", "reserve_candidates") for c in d[k]}
+    if isinstance(d.get("condition_fallbacks"), dict):
+        d["condition_fallbacks"] = {k: v for k, v in d["condition_fallbacks"].items()
+                                    if k in kept_ids}
+    n_att = len(d.get("attachment_sales") or [])
+    d["attachment_sales"] = [s for s in d.get("attachment_sales") or []
+                             if isinstance(s, dict) and _d(s.get("date"))
+                             and _d(s.get("date")) < eff
+                             and not _own(addr, parcel, s.get("address"), s.get("parcel_id"))]
+    log["attachment_sales_dropped"] = n_att - len(d["attachment_sales"])
 
     sales = []
     for s in d.get("area_sales") or []:
         sd = _d(s.get("date"))
-        own = ((parcel and s.get("parcel_id") == parcel)
-               or (addr and _norm_addr(s.get("address")) == addr))
+        own = _own(addr, parcel, s.get("address"), s.get("parcel_id"))
         if sd is None or sd >= eff or own:
             log["area_sales_dropped"] += 1
             continue

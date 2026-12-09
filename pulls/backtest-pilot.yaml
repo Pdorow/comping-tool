@@ -1,0 +1,35 @@
+# Back-test pilot selection rule (written 2026-12-09, before any value was seen).
+# Per area: from the seed address, pull the sold comparables within `miles`
+# that sold in the window (2 to 8 months before the pick date), living area
+# 600-4000 sq ft. Keep ordinary arm's-length single-family sales in the
+# area's towns and price band (not foreclosure, multi-parcel, non-arm's-length,
+# multi-unit, or one of the six tuning houses). Sort newest sale first
+# (ties by property id) and take the Nth. Fewer than N: the last one.
+# No style or condition quotas.
+pick_date: 2026-12-09
+months_min: 2
+months_max: 8
+nth: 7
+miles: 1.0
+sqft: [600, 4000]
+areas:
+  - name: Madison (City of Madison)
+    seed: "1913 Manley St, Madison, WI"
+    towns: [madison]
+    price: [200000, 500000]
+  - name: Milwaukee (city)
+    seed: "240 S 69th St, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+  - name: Waukesha (city)
+    seed: "1000 Dresser Ave, Waukesha, WI"
+    towns: [waukesha]
+    price: [200000, 500000]
+  - name: Elkhorn area
+    seed: "613 N Sandy Ln, Elkhorn, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette]
+    price: [200000, 500000]
+  - name: Sheboygan area
+    seed: "1110 Wilson Ave, Sheboygan, WI"
+    towns: [sheboygan, sheboygan falls, kohler]
+    price: [200000, 500000]

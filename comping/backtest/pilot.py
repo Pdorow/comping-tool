@@ -188,7 +188,8 @@ def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
 
 # ------------------------------------------------------------ one hidden-answer run
 
-def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bool = True) -> dict:
+def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bool = True,
+              write: bool = True) -> dict:
     """Value the sold house in folder (deal.json + answer.json) with its answer
     hidden; write result.json; return it."""
     from comping.pipeline.run import run_deal
@@ -245,7 +246,8 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
                             ("gla_sf", "gla_basis", "total_finished_sf", "style", "beds",
                              "baths_full", "baths_half", "bsmt_finished_sf", "garage_stalls",
                              "lot_acres", "year_built", "attachment")}
-    (folder / "result.json").write_text(json.dumps(res, indent=1, default=str))
+    if write:
+        (folder / "result.json").write_text(json.dumps(res, indent=1, default=str))
     return res
 
 

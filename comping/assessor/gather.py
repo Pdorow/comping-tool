@@ -91,7 +91,8 @@ def targets(capture: dict, subject_id: str) -> list[dict]:
         parcel = mapper._first(det.get("apn"), row.get("apn"))
         addr = det.get("address") if isinstance(det.get("address"), dict) else {}
         street = mapper._first(addr.get("streetAddress"), row.get("streetAddress"))
-        city = mapper._first(addr.get("cityName"), row.get("cityName"))
+        city = (mapper.municipality(det, row) if det.get("jurisdiction")
+                else mapper._first(addr.get("cityName"), row.get("cityName")))
         if not parcel and not street:
             return
         seen.add(pid)

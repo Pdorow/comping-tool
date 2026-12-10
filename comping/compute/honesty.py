@@ -24,6 +24,7 @@ ONE_SALE_SHARE = 0.5     # one comp carrying more than half the weight ...
 ONE_SALE_MAX_N = 3       # ... of three comps or fewer ...
 ONE_SALE_APART = 0.05    # ... and its adjusted value more than 5% from the others' average
 SIZE_CONFLICT_MARK = "counts the finished lower level"
+BSMT_CONFLICT_MARK = "the assessor shows no finished basement"
 
 
 def outside_comp_set(sch, comps) -> list[str]:
@@ -69,6 +70,12 @@ def honesty_caps(sch, comps, weights: dict, *, adjusted: Optional[dict] = None,
         caps.append("C")
         reasons.append(f"the records disagree on this house's size by more than 20% ({gsrc}): "
                        "cap C")
+    bsrc = str((fact_sources or {}).get("bsmt_finished_sf") or "")
+    if BSMT_CONFLICT_MARK in bsrc:
+        caps.append("C")
+        reasons.append(f"the records disagree on this house's finished basement ({bsrc}): cap C")
+        flags.append("the assessor shows no finished basement but the MLS total and the "
+                     "listing count one; the assessor's figure is used: confidence lowered")
     if 1 < len(weights) <= ONE_SALE_MAX_N and max(weights.values()) > ONE_SALE_SHARE and adjusted:
         top = max(weights, key=weights.get)
         rest = [adjusted[k] for k in weights if k != top and k in adjusted]

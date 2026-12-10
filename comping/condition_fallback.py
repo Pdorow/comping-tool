@@ -196,9 +196,22 @@ RENOVATED = _P(r"(completely|fully|totally|entirely|extensively)\s+(remodel|reno
 # upkeep praise sits in the same listing (a strong phrase always counts)
 SOFT_DISTRESS = _P(r"\bsold as[- ]is\b", r"\bas[- ]is\b", r"bring your (ideas|vision|tools)",
                    r"estate sale.{0,40}as[- ]is", r"project (house|home)")
-UPKEEP = _P(r"move[- ]in (ready|now)", r"\bmove right in\b", r"well[- ](maintained|cared)",
-            r"meticulous", r"pride of ownership", r"\bgorgeous\b", r"\bnewer\b",
-            r"\bupdated\b", r"\bupdates\b", r"turn[- ]?key", r"\bpristine\b")
+# praise of the finish and upkeep (round 5: mechanicals such as a newer
+# furnace, windows or roof are not praise of the finish, and bare "newer" /
+# "updates" no longer count: "add your own updates" is the opposite of praise)
+PRAISE = _P(r"move[- ]in (ready|now)", r"\bmove right in\b", r"well[- ](maintained|cared)",
+            r"meticulous", r"pride of ownership", r"\bgorgeous\b", r"turn[- ]?key",
+            r"\bpristine\b", r"\bimmaculate\b",
+            r"(updated|remodeled|renovated|new|newer)\s+(\w+\s+){0,2}(kitchen|bath(room)?s?|flooring|floors|cabinets|counters?)")
+# dated-house wording (round 5): soft; it moves a C4 photo rating to C5 only
+# together with the photos (the rater says the finishes are fully dated)
+DATED = _P(r"unlock (the|its|this home'?s?) potential", r"(lots|tons|plenty|full) of potential",
+           r"add(ing)? your (own )?(personal )?(style|touch(es)?|updates|finishes|flair)",
+           r"bring your (ideas|vision|tools)", r"\binvestors?\b",
+           r"hardwood\w*( floors?)?( \w+){0,3} (beneath|under) (the )?carpet",
+           r"original (kitchen|bath(room)?s?|cabinets|condition)", r"\bdated\b",
+           r"make (it|this (one|home|house)?) your own", r"update (it )?to your (taste|liking)",
+           r"cosmetic (work|updates?|updating) needed", r"needs? (some )?cosmetic")
 STRICT_WORDS = True       # round 4: on (Paul, 2026-12-10)
 # a negation shortly before the phrase cancels it ("no TLC needed", "not a fixer")
 _NEG = re.compile(r"\b(no|not|without|never|zero|none|doesn'?t|don'?t|isn'?t|nothing)\b[\w\s'-]{0,25}$", re.I)
@@ -217,23 +230,38 @@ def _live_hits(rx: re.Pattern, text: str) -> list[str]:
     return out
 
 
-def listing_check(rating: Optional[str], confidence: Optional[str], text: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+# round 5: dated wording + fully dated photos: C4 -> C5. Off: on the seen
+# houses it fixed half of one miss (2400 S 100th) and made a new one of the
+# same size (2910 W Mitchell); it stays a flag and a point of doubt
+DATED_STEP = False
+
+
+def listing_check(rating: Optional[str], confidence: Optional[str], text: Optional[str],
+                  dated: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
     """(condition, note) after weighing a photo rating against the listing words
     for the same sale. Clear distress wording pulls a rating of C4 or better
     one step down (C5 wording: never better than C5). Clear renovation
     wording lifts a C4 or worse one step only when the photos did not show the
     house fully (confidence below "photos"). note is None when nothing changed,
-    or a "flag only" note when soft wording was set aside (STRICT_WORDS)."""
+    or a "flag only" note when soft wording was set aside (STRICT_WORDS).
+    dated is the photo rater's dated_level ("fully_dated", ...): soft or dated
+    wording with no finish praise moves a C4 to C5 only when the photos also
+    say the finishes are fully dated (DATED_STEP); the note then starts
+    "dated:" (words and photos agree, so it is no conflict)."""
     if not rating or rating not in CONDITIONS or not text:
         return rating, None
     bad = _live_hits(DISTRESS, text)
     flag = None
     if STRICT_WORDS and bad:
         soft = set(_live_hits(SOFT_DISTRESS, text))
-        if set(bad) <= soft and _live_hits(UPKEEP, text):
-            flag = ("flag only: the listing says " + ", ".join(f'"{x}"' for x in dict.fromkeys(bad))
-                    + f" but also praises the upkeep; the photo rating {rating} stands")
-            bad = []                 # soft phrases against upkeep praise: not distress
+        if set(bad) <= soft:
+            # round 5: soft phrases alone ("as-is", "bring your ideas") are
+            # dated-house wording, not distress: they move a rating only with
+            # the photos (fully dated finishes, below); otherwise a flag
+            flag = ("flag only: the listing says "
+                    + ", ".join(f'"{x}"' for x in dict.fromkeys(bad))
+                    + f" (soft wording); the photo rating {rating} stands")
+            bad = []
     major = _live_hits(C5_NEG, text)
     good = _live_hits(RENOVATED, text)
     i = CONDITIONS.index(rating)
@@ -246,6 +274,16 @@ def listing_check(rating: Optional[str], confidence: Optional[str], text: Option
             return new, (f"photos said {rating}, but the listing says {words}: "
                          f"counted as {new}")
         return rating, None
+    if rating == "C4" and dated == "fully_dated" and not good and not _live_hits(PRAISE, text):
+        dw = _live_hits(DATED, text) + _live_hits(SOFT_DISTRESS, text)
+        if dw:
+            words = ", ".join(f'"{x}"' for x in dict.fromkeys(dw))
+            if DATED_STEP:
+                return "C5", (f"dated: the photos show fully dated finishes and the listing "
+                              f"says {words}: counted as C5")
+            flag = (f"flag only: dated: the photos show fully dated finishes and the listing "
+                    f"says {words}; kept at C4 (a full C5 step was right on one seen house "
+                    "and wrong on the other)")
     if good and not (bad or major) and confidence != "photos" and i >= CONDITIONS.index("C4"):
         new = _shift(rating, -1)
         words = ", ".join(f'"{x}"' for x in dict.fromkeys(good))
@@ -263,3 +301,11 @@ def strong_distress(text: Optional[str]) -> list[str]:
     soft = set(_live_hits(SOFT_DISTRESS, text))
     hits = [h for h in _live_hits(DISTRESS, text) if h not in soft] + _live_hits(C5_NEG, text)
     return list(dict.fromkeys(hits))
+
+
+def dated_words(text: Optional[str]) -> list[str]:
+    """Dated-house or soft wording with no finish praise in the same listing
+    (round 5): the listings whose photo rating needs the finish-datedness read."""
+    if not text or _live_hits(PRAISE, text) or _live_hits(RENOVATED, text):
+        return []
+    return list(dict.fromkeys(_live_hits(DATED, text) + _live_hits(SOFT_DISTRESS, text)))

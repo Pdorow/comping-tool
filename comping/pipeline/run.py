@@ -106,6 +106,7 @@ def _apply_rating(comp: Comp, stored: dict) -> None:
     comp.condition_confidence = r.get("condition_confidence") or "none"
     if r.get("finish_tier"):
         comp.finish_tier = r["finish_tier"]
+    comp.dated_level = r.get("dated_level")          # round 5 (prompt v2)
     comp.rating_status = stored.get("rating_status") or "auto"
 
 
@@ -120,7 +121,8 @@ def check_listing_words(comps: list[Comp]) -> list[str]:
             continue
         if not listing_speaks_for_sale(c.remarks_date, c.closing_date):
             continue
-        new, note = listing_check(c.condition, c.condition_confidence, c.remarks)
+        new, note = listing_check(c.condition, c.condition_confidence, c.remarks,
+                                  dated=getattr(c, "dated_level", None))
         if note:
             c.condition, c.condition_note = new, note
             notes.append(f"{c.comp_id}: {note}")
@@ -156,7 +158,7 @@ def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
             continue
         if c.condition is not None or not c.photo_paths:
             continue
-        if stored:
+        if stored and not (rate and fn is not None and needs_dated_read(c, stored)):
             _apply_rating(c, stored)
             continue
         if not rate:
@@ -173,6 +175,19 @@ def rate_candidates(comps: list[Comp], store, *, rate: bool = True,
         store.save_rating(c.comp_id, key, rating, rating_status="auto")
         _apply_rating(c, {"rating": rating, "rating_status": "auto"})
     return notes
+
+
+def needs_dated_read(c, stored: Optional[dict]) -> bool:
+    """Round 5: a saved photo rating made before the finish-datedness read
+    (prompt v1) is redone once, but only for a listing whose words point to a
+    dated house (condition_fallback.dated_words) for the same sale."""
+    from comping.condition_fallback import dated_words, listing_speaks_for_sale
+    r = (stored or {}).get("rating") or {}
+    if not stored or "dated_level" in r or stored.get("rating_status") != "auto":
+        return False
+    if not c.remarks or not listing_speaks_for_sale(c.remarks_date, c.closing_date):
+        return False
+    return bool(dated_words(c.remarks))
 
 
 def uses_fallback_ratings(comps: list[Comp], subject, eff, premises, *,
@@ -443,6 +458,35 @@ def _fail(premise: str, reasons: list[str], **extra) -> dict:
     return d
 
 
+OLD_COMPS_SHRUNK_TIME = True    # round 5: comps over 12 months get the shrunk trend
+OLD_COMP_MONTHS = 12.0
+OLD_COMP_MIN_RATE = 0.05        # %/mo: a shrunk trend below this is no adjustment
+OLD_UNADJ_BAND = 0.10           # range at least +/-10% when an old comp stays unadjusted
+
+
+def old_comp_rates(rt, info: dict):
+    """A copy of the rate table whose time rate is the shrunk area trend, for
+    comps older than 12 months when the main time rate is flat (trend not
+    significant) and no index series is supplied; None when not needed."""
+    if not OLD_COMPS_SHRUNK_TIME or info.get("time_series") is not None:
+        return None
+    t = rt.get("time")
+    if t is None or float(t.value) != 0.0:
+        return None
+    sr = (info.get("time") or {}).get("shrunk_rate_pct_per_month")
+    if sr is None or abs(sr) < OLD_COMP_MIN_RATE:
+        return None
+    tr = (info.get("time") or {}).get("trend") or {}
+    new = Rate(line="time", value=float(sr), unit="pct_per_month", source="derived",
+               level="local", n=tr.get("n"), method=tr.get("method"),
+               basis=(f"area trend {tr.get('rate_pct_per_month')}%/mo shrunk toward flat by "
+                      f"its precision (x{(info.get('time') or {}).get('shrink_factor')}): "
+                      f"{sr}%/mo, applied only to sales over {OLD_COMP_MONTHS:g} months old"),
+               is_fallback=False)
+    return RateTable(rates=[new if r.line == "time" else r for r in rt.rates],
+                     gla_threshold_sf=rt.gla_threshold_sf, time_round_to=rt.time_round_to)
+
+
 def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
                   deal: dict, area_sales: list[dict], trend: Optional[dict], *,
                   has_scope: bool, interior_seen: bool, market_flag: bool,
@@ -556,9 +600,11 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
                                     trend=trend,
                                     subject_gla=sizes.above(subject.valued_characteristics(premise)))
         rows, errors = [], []
+        rt_old = old_comp_rates(rt, info)
         for c in used:
             try:
-                rows.append(build_row(c, subject, premise, eff, rt,
+                old = rt_old is not None and months_between(_contract(c), eff) > OLD_COMP_MONTHS
+                rows.append(build_row(c, subject, premise, eff, rt_old if old else rt,
                                       time_series=info["time_series"], skip_lines=unadj))
             except ValueError as e:
                 errors.append(f"cannot compute comp {c.comp_id}: {e}")
@@ -598,12 +644,19 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
             + "; this house is compared at its above-ground size plus finished basement, "
             "and their finished basement is inside that size, so it is not adjusted "
             "separately (slightly less weight)")
+    old_unadj = False
     for r in rows:
         if (r.months or 0) > 12 and not any(gl.line == "time" for gl in r.lines):
+            old_unadj = True
             res["flags"].append(
                 f"comp {r.comp_id}: contract {r.months:.1f} months old (same-type window "
-                "widened to 24 months, subject type rare); not time-adjusted (trend not "
-                "significant), weight x0.75")
+                "widened to 24 months, subject type rare); not time-adjusted (no market "
+                "trend could be measured), less weight and a wider range")
+        elif (r.months or 0) > 12 and rt_old is not None:
+            res["flags"].append(
+                f"comp {r.comp_id}: contract {r.months:.1f} months old, adjusted for time at "
+                f"the area trend shrunk toward flat ({rt_old.get('time').value:g}%/mo)")
+    res["old_unadjusted"] = old_unadj
     att_unadj = {r.comp_id: [u for u in r.unadjusted if u.startswith("attached")]
                  for r in rows}
     att_unadj = {k: v for k, v in att_unadj.items() if v}
@@ -767,6 +820,9 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         if hwide:
             recon.range_low = min(recon.range_low, round(recon.point * (1 - OUTSIDE_BAND), -3))
             recon.range_high = max(recon.range_high, round(recon.point * (1 + OUTSIDE_BAND), -3))
+    if res.get("old_unadjusted") and OLD_COMPS_SHRUNK_TIME:
+        recon.range_low = min(recon.range_low, round(recon.point * (1 - OLD_UNADJ_BAND), -3))
+        recon.range_high = max(recon.range_high, round(recon.point * (1 + OLD_UNADJ_BAND), -3))
     recon.grade_before_caps, recon.grade, recon.grade_reasons = g0, g1, why0 + why1
     res.update(recon=recon, grade=g1, grade_before_caps=g0, grade_reasons=why0 + why1,
                ok=True)
@@ -776,6 +832,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
 PROVISIONAL_BAND = 0.08
 WIDEN_STEPS = ((12, 0.25), (18, 0.25), (24, 0.35))   # months, size band
 RESERVE_MAX = 30                                       # reserve sales screened at most
+EVIDENCE_LABEL = True  # round 5: High/Fair/Low from the evidence (comping.compute.confidence)
 HONESTY = True        # round 4 grade-honesty caps (comping.compute.honesty)
 WIDENED_BAND = 0.10                                    # range at least +/-10% when widened
 
@@ -1598,6 +1655,35 @@ def run_deal(deal: dict, store, *, rate: bool = True, rater: Optional[Rater] = N
                 "a sanity check failed (" + "; ".join(c["text"] for c in failed) + "): cap D"]
             recon.grade, recon.grade_reasons = main["grade"], main["grade_reasons"]
             block.update(grade=main["grade"], grade_reasons=main["grade_reasons"])
+    if EVIDENCE_LABEL:
+        from comping.compute.confidence import evidence, range_floor
+        rt_m = main.get("rates")
+        lines_used = set(main.get("used_lines") or [])
+        dflt = sorted({r.line for r in (rt_m.rates if rt_m else [])
+                       if (r.source == "default" or r.is_fallback)
+                       and (r.line in lines_used
+                            or (r.line.startswith("cond:") and "condition" in lines_used)
+                            or any(r.line in str(gl.rate_line or "").split("+")
+                                   for row in main["rows"] for gl in row.lines))})
+        ev = evidence(main.get("used") or [], main["rows"], recon.weights,
+                      subject_style=getattr(subject.valued_characteristics(premise), "style", None),
+                      subject_confidence=subject.condition_confidence,
+                      condition_conflict=deal.get("subject_condition_conflict"),
+                      soft_flag=deal.get("subject_condition_soft_flag"),
+                      fact_sources=deal.get("subject_fact_sources"),
+                      default_lines=len(dflt), honesty_reasons=main.get("grade_reasons"),
+                      sanity=checks, old_unadjusted=bool(main.get("old_unadjusted")),
+                      point=recon.point)
+        ev["default_lines_named"] = dflt
+        ev["range_before_floor"] = [recon.range_low, recon.range_high]
+        fl = range_floor(ev["doubt"])
+        recon.range_low = min(recon.range_low, round(recon.point * (1 - fl), -3))
+        recon.range_high = max(recon.range_high, round(recon.point * (1 + fl), -3))
+        ev["range_floor_pct"] = round(fl * 100, 1)
+        block.update(low=recon.range_low, high=recon.range_high, label=ev["label"], evidence=ev)
+        out["label"] = ev["label"]
+        flags.append(f"confidence {ev['label']} ({ev['doubt']} points of doubt: "
+                     + "; ".join(r for _, r in ev["points"]) + ")")
     out.update(confidence=main["grade"], grade_before_caps=main["grade_before_caps"],
                grade_reasons=main["grade_reasons"], weights=block["weights"],
                unadjusted_range=block["unadjusted_range"],

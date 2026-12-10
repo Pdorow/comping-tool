@@ -518,3 +518,29 @@ def test_photo_key_is_saved_privately_and_never_returned(tmp_path, monkeypatch):
     app2 = web.App(app.deals_dir, app.data_dir)          # a later launch picks it up
     assert app2.state()["photo_rating"] is True
     monkeypatch.delenv("ANTHROPIC_API_KEY")
+
+
+def test_evidence_label_replaces_the_letter_grade_everywhere():
+    from comping.compute.confidence import summary
+    from comping.web.plain import plain_run
+    from comping.web.report import render_report
+    ev = {"doubt": 7, "label": "Low",
+          "points": [[3, "2 comps"], [2, "60% of the weight on comps whose condition is weakly known"],
+                     [2, "3 built-in typical figure(s) used instead of local rates"]]}
+    sm = summary(ev)
+    assert sm["label"] == "Low" and "20% or more" in sm["line"]
+    assert sm["why"].startswith("Main doubts: only 2 comps qualified")
+    assert "typical figures" in sm["why"]
+    assert summary({"doubt": 0, "label": "High", "points": []})["why"] == \
+        "Close, recent comps that agree."
+    payload, deal = _report_inputs()
+    out = payload["run"]
+    out["market_as_is"].update(label="Low", evidence=ev)
+    out["flags"] = ["confidence Low (7 points of doubt: 2 comps)", "R16 confidence D: no offer"]
+    p = plain_run(out)
+    assert p["confidence"]["label"] == "Low" and p["confidence"]["text"] == sm["why"]
+    assert not any(f["detail"].startswith("confidence Low") for f in p["flags"])
+    payload["plain"] = dict(payload["plain"], **p)
+    page = render_report(payload, deal)
+    assert "Low confidence" in page and "Good confidence" not in page
+    assert "20% or more" in page

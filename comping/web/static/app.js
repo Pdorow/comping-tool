@@ -13,6 +13,7 @@
   ];
   const COND = Object.fromEntries(CONDITIONS);
   const CONFIDENCE = { A: ["High confidence", "good"], B: ["Good confidence", "good"], C: ["Fair confidence", "fair"], D: ["Low confidence", "low"] };
+  const LABEL = { High: ["High confidence", "good"], Fair: ["Fair confidence", "fair"], Low: ["Low confidence", "low"] };
   const LINE = {
     time: "Market movement since the sale", gla: "Size", gla_sf: "Size", bath_full: "Full baths", bath_half: "Half baths",
     garage_stall: "Garage", bsmt_finish: "Finished basement", condition: "Condition", concessions: "Seller concessions",
@@ -75,7 +76,7 @@
     list.replaceChildren(...(S.deals.length ? S.deals.map((d) => {
       const r = d.run, busy = d.job === "running";
       const attn = !busy && (!r || r.status === "needs_human");
-      const state = busy ? "Working…" : !r ? "Not valued yet" : r.status === "needs_human" ? "Needs your input" : r.premise === "arv" ? "After repairs" : "As it sits";
+      const state = busy ? "Working…" : !r ? "Not valued yet" : r.status === "needs_human" ? "Needs your input" : (r.premise === "arv" ? "After repairs" : "As it sits") + (r.label ? ` · ${r.label}` : "");
       return h("button", { class: "deal", type: "button", "aria-current": S.selected === d.slug ? "true" : null, onclick: () => select(d.slug) },
         h("span", { class: "street" }, street(d.address)), h("span", { class: "worth" }, r && r.point ? kusd(r.point) : ""),
         h("span", { class: "town" }, town(d.address)), h("span", { class: "state" + (attn ? " attn" : "") }, state));
@@ -125,7 +126,8 @@
     return h("div", {}, g, h("p", { class: "small" }, "Each ring is one comp after adjusting it to this house. The blue dot is the value."));
   }
   function answerCard(d, mb) {
-    const out = d.run, b = mb.b, conf = CONFIDENCE[b.grade] || ["Confidence not graded", ""];
+    const out = d.run, b = mb.b, conf = LABEL[b.label] || CONFIDENCE[b.grade] || ["Confidence not graded", ""];
+    const pc = (d.plain || {}).confidence || null;
     const tc = (d.facts || {}).target_condition || d.subject.target_condition;
     const guessed = b.comps.filter((c) => /listing_text|assessor_prior|assumed_typical/.test(c.rating_status || "")).map((c) => street(c.address));
     const list = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
@@ -137,10 +139,11 @@
       (out.sanity || []).filter((c) => c.failed).map((c) => h("p", { class: "sanity" }, `${c.text}. Check this value before relying on it.`)),
       (out.sanity || []).filter((c) => c.warned).map((c) => h("p", { class: "sanity soft" }, `${c.text}. Worth a second look.`)),
       h("div", { class: "chips" },
-        h("span", { class: "chip " + conf[1], title: why.map((w) => w.text).join(" ") }, conf[0]),
+        h("span", { class: "chip " + conf[1], title: pc && pc.label ? null : why.map((w) => w.text).join(" ") }, conf[0]),
         h("span", { class: "chip info" }, `${b.n_comps} comp${b.n_comps === 1 ? "" : "s"}`),
         out.provisional ? h("span", { class: "chip fair" }, "Provisional") : null),
-      (d.plain || {}).confidence ? h("p", { class: "conf-why" }, d.plain.confidence.text) : null,
+      pc && pc.line ? h("p", { class: "conf-why" }, pc.line) : null,
+      pc ? h("p", { class: "conf-why" }, pc.text) : null,
       d.job && d.job.state === "done" && d.job.moved ? h("p", { class: "moved" }, d.job.moved) : null,
       d.job && d.job.state === "done" && d.job.refine_stopped ? h("p", { class: "moved" }, "Refining stopped. This is the first value.") : null,
       rangePlot(b),

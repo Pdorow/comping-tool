@@ -409,6 +409,7 @@ class App:
                 "created_at": run.get("created_at"),
                 "premise": out.get("premise") or run.get("premise"),
                 "grade": block.get("grade") or run.get("confidence"),
+                "label": block.get("label") or out.get("label"),
                 "point": block.get("point"), "low": block.get("low"), "high": block.get("high"),
                 "provisional": bool(out.get("provisional"))}
 

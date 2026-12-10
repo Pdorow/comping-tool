@@ -131,3 +131,83 @@ def evidence(used, rows, weights: dict, *, subject_style: Optional[str] = None,
             "features": {"n": n, "distance_mi": dist, "age_months": age,
                          "weak_condition_share": round(weak, 3),
                          "default_lines": default_lines}}
+
+
+# ------------------------------------------------------------ plain wording
+# One honest line per label from the back-test on sold houses the tool had
+# not seen (fresh rounds 4 and 5, 19 houses; see docs/backtest.md). Small
+# samples: keep these modest and revisit as more houses are scored.
+LABEL_LINE = {
+    "High": "On sold houses the tool had not seen, values like this were typically within 5%.",
+    "Fair": "On sold houses the tool had not seen, values like this were typically within "
+            "about 10%, and a few were off by 20% or more; check the comps.",
+    "Low": "A starting point only; on sold houses the tool had not seen, several values "
+           "like this were off by 20% or more.",
+}
+
+_PLAIN = [
+    (r"^(\d+) comps$", lambda m: f"only {m.group(1)} comps qualified"),
+    (r"^comps ([\d.]+) miles away", lambda m: f"the comps are {m.group(1)} miles away on average"),
+    (r"^comps (\d+) months old", lambda m: f"the comps sold {m.group(1)} months ago on average"),
+    (r"^a comp over 12 months old", lambda m: "a comp over a year old could not be adjusted "
+                                              "for market change"),
+    (r"of the weight on another house style", lambda m: "most of the weight is on a different "
+                                                        "house style"),
+    (r"^this house's condition known from inferred strong",
+     lambda m: "this house's condition comes from the listing words rather than photos"),
+    (r"^this house's condition known from", lambda m: "this house's condition is a guess"),
+    (r"photos and the listing words disagree", lambda m: "the photos and the listing words "
+                                                         "disagree on this house"),
+    (r"soft fixer wording", lambda m: "the listing hints at a fixer but the photos look "
+                                      "ordinary"),
+    (r"^(\d+)% of the weight on comps whose condition",
+     lambda m: ("the comps' condition is mostly guessed rather than seen in photos"
+                if int(m.group(1)) > 50 else "some comps' condition is guessed rather "
+                                             "than seen in photos")),
+    (r"disagree on the size", lambda m: "the records disagree on the size"),
+    (r"disagree on the finished basement", lambda m: "the records disagree on the finished "
+                                                     "basement"),
+    (r"^(\d+) built-in typical", lambda m: (f"{m.group(1)} adjustments use typical figures "
+                                           "instead of local ones" if m.group(1) != "1" else
+                                           "one adjustment uses a typical figure instead of a "
+                                           "local one")),
+    (r"^adjusted comps spread (\d+)%", lambda m: f"the adjusted comps differ by about "
+                                                 f"±{m.group(1)}%"),
+    (r"adjusted .* gross", lambda m: "the comps needed large adjustments"),
+    (r"outside the comp set", lambda m: "this house is unlike all the comps"),
+    (r"rests mostly on one sale", lambda m: "the value rests mostly on one sale"),
+    (r"sanity check failed", lambda m: "a check against nearby prices failed"),
+    (r"sanity check is 10-20%", lambda m: "a check against nearby prices is 10-20% away"),
+]
+
+
+def plain_points(ev: dict, k: int = 3) -> list:
+    """The top k points of doubt, biggest first, in plain words."""
+    import re
+    out = []
+    for n, why in sorted(ev.get("points") or [], key=lambda p: -p[0]):
+        for pat, f in _PLAIN:
+            m = re.search(pat, str(why))
+            if m:
+                txt = f(m)
+                if txt not in out:
+                    out.append(txt)
+                break
+        else:
+            out.append(str(why))
+        if len(out) >= k:
+            break
+    return out
+
+
+def summary(ev: Optional[dict]) -> Optional[dict]:
+    """{"label", "line", "why"} for the value card, the report and the cards."""
+    if not ev or ev.get("label") not in LABEL_LINE:
+        return None
+    pts = plain_points(ev)
+    if not pts:
+        why = "Close, recent comps that agree."
+    else:
+        j = pts[0] if len(pts) == 1 else ", ".join(pts[:-1]) + " and " + pts[-1]
+        why = "Main doubts: " + j + "."
+    return {"label": ev["label"], "line": LABEL_LINE[ev["label"]], "why": why}

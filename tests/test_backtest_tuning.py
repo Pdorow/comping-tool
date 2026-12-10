@@ -441,9 +441,20 @@ def test_municipality_from_parcel_record_and_nearest_neighbours():
     assert mapper.municipality({"jurisdiction": "TOWN OF DELAVAN"}) == "Town of Delavan"
     assert mapper.municipality({"address": {"cityName": "Elkhorn"}}) == "Elkhorn"
     details = {str(i): dict(det, latitude=43.0 + i * 0.001) for i in range(3)}
+    # settled: comps and area sales group by the postal city
+    assert mapper.COMP_TOWN_FROM_PARCEL is False
+    assert mapper.comp_town(det) == "Milwaukee"
     find = mapper.town_finder(details)
-    assert find(None, {"cityName": "Milwaukee", "latitude": 43.0005, "longitude": -88.0}) == "West Allis"
-    assert find(None, {"cityName": "Milwaukee", "latitude": 43.2, "longitude": -88.0}) == "Milwaukee"
+    assert find(None, {"cityName": "Milwaukee", "latitude": 43.0005, "longitude": -88.0}) == "Milwaukee"
+    assert find(det, None) == "Milwaukee"
+    old = mapper.COMP_TOWN_FROM_PARCEL
+    try:
+        mapper.COMP_TOWN_FROM_PARCEL = True
+        find = mapper.town_finder(details)
+        assert find(None, {"cityName": "Milwaukee", "latitude": 43.0005, "longitude": -88.0}) == "West Allis"
+        assert find(None, {"cityName": "Milwaukee", "latitude": 43.2, "longitude": -88.0}) == "Milwaukee"
+    finally:
+        mapper.COMP_TOWN_FROM_PARCEL = old
 
 
 def test_shrunk_trend_for_old_comps():

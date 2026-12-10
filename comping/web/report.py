@@ -272,8 +272,9 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
     if mb:
         label, b = mb
         finish = f", finished as {COND.get(target, target)}" if premise == "arv" and target else ""
-        conf = CONFIDENCE.get(b.get("grade") or "", "Not graded")
-        why = for_paper((P.get("confidence") or {}).get("text") or "")
+        conf = b.get("label") or CONFIDENCE.get(b.get("grade") or "", "Not graded")
+        pc = P.get("confidence") or {}
+        why = for_paper(" ".join(x for x in (pc.get("line"), pc.get("text")) if x))
         guessed = [_street(c.get("address")) for c in b.get("comps") or []
                    if c.get("rating_status") in ("listing_text", "assessor_prior", "assumed_typical")]
         who = (_join(guessed) + (" was" if len(guessed) == 1 else " were")) if guessed \

@@ -149,7 +149,7 @@ PIECES: list[tuple[re.Pattern, Callable]] = [
      lambda m, c: "Pick the condition the house is in today under House facts, or untick "
                   "'I have been inside' to get a range"),
     (re.compile(r"^R16 confidence D"),
-     lambda m, c: "Confidence is too low for an automatic offer; look it over yourself"),
+     lambda m, c: "No automatic offer from this value; check it by hand"),
     (re.compile(r"^R19 ARV premise with no (.+?): grade D"),
      lambda m, c: f"An after-repair value needs the {m.group(1).replace(' and no ', ' and the ')}. "
                   "Add it under House facts"),
@@ -518,7 +518,8 @@ def plain_run(out: dict) -> dict:
     P = lambda t: {"text": plain(t, ctx), "detail": t}   # noqa: E731
     res: dict = {}
     for k in ("escalation_reasons", "flags", "notes", "assumptions", "grade_reasons"):
-        res[k] = [P(t) for t in out.get(k) or [] if isinstance(t, str)]
+        res[k] = [P(t) for t in out.get(k) or [] if isinstance(t, str)
+                  and not (k == "flags" and re.match(r"confidence (High|Fair|Low) \(", t))]
     # one "Provisional" line is enough: the status echo repeats the ratings note
     if any(t.startswith("PROVISIONAL: condition ratings") for t in out.get("notes") or []):
         res["notes"] = [x for x in res["notes"]
@@ -540,11 +541,19 @@ def plain_run(out: dict) -> dict:
                 w[c["comp_id"]] = {"text": plain_weight(c["weight_reason"]),
                                    "detail": c["weight_reason"]}
     res["weights"] = w
-    line = confidence_line(out, ctx)
+    key = "arv" if out.get("premise") == "arv" else "market_as_is"
+    main = out.get(key) or out.get("arv") or out.get("market_as_is") or {}
+    from comping.compute.confidence import summary
+    sm = summary(main.get("evidence"))
+    if sm:        # the evidence label (settled after the back-test)
+        res["confidence"] = {"label": sm["label"], "line": sm["line"], "text": sm["why"],
+                             "detail": "; ".join(f"{n} {w}" for n, w in
+                                                 main["evidence"].get("points") or [])}
+        return res
+    line = confidence_line(out, ctx)     # older saved runs without the label
     if line:
-        key = "arv" if out.get("premise") == "arv" else "market_as_is"
         res["confidence"] = {"text": line, "detail": "; ".join(
-            (out.get(key) or {}).get("grade_reasons") or [])}
+            main.get("grade_reasons") or [])}
     return res
 
 

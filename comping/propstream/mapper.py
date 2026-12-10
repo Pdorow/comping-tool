@@ -1210,6 +1210,22 @@ def sale_matches(capture: dict, subject_property_id: Optional[str] = None) -> li
 
 
 MUNICIPALITY = True      # round 5: the town from the parcel record, not the postal city
+# Settled after round 5: the parcel's town chooses the assessor source only.
+# Comps and area sales group by the postal city as before round 5 (the parcel
+# town split West Allis from Milwaukee and Town from City of Delavan, cost two
+# fresh houses 6 and 11 points, and helped none).
+COMP_TOWN_FROM_PARCEL = False
+
+
+def comp_town(detail: Optional[dict], row: Optional[dict] = None) -> Optional[str]:
+    """The town used to group comps and area sales: the postal city, unless
+    COMP_TOWN_FROM_PARCEL is on (then the parcel record's municipality)."""
+    if COMP_TOWN_FROM_PARCEL:
+        return municipality(detail, row)
+    detail, row = detail or {}, row or {}
+    a = detail.get("address") if isinstance(detail.get("address"), dict) else {}
+    ra = row.get("address") if isinstance(row.get("address"), dict) else {}
+    return _first(a.get("cityName"), ra.get("cityName"), row.get("cityName"))
 
 
 def municipality(detail: Optional[dict], row: Optional[dict] = None) -> Optional[str]:
@@ -1243,7 +1259,9 @@ def town_finder(details: Optional[dict]):
             pts.append((float(d["latitude"]), float(d["longitude"]), municipality(d)))
 
     def find(detail: Optional[dict], row: Optional[dict] = None) -> Optional[str]:
-        if not MUNICIPALITY or (detail or {}).get("jurisdiction") or not pts:
+        if not (MUNICIPALITY and COMP_TOWN_FROM_PARCEL):
+            return comp_town(detail, row)
+        if (detail or {}).get("jurisdiction") or not pts:
             return municipality(detail, row)
         src = row or detail or {}
         lat, lon = _num(src.get("latitude")), _num(src.get("longitude"))
@@ -1371,7 +1389,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
             subj[k] = extra.pop(k)
     eff = to_date(effective_date)
     cand_rej: list = []
-    town = municipality(details[sid])
+    town = comp_town(details[sid])
     kind = subject_kind(att)
     area, area_rej = area_sales_split(
         [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details,
@@ -1403,7 +1421,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
     for c in deal["candidates"]:            # another town: no location adjustment exists
         parts = [x.strip() for x in str(c.get("address") or "").split(",")]
         m = re.match(r"ps(\d+)-", str(c.get("comp_id") or ""))
-        if m and MUNICIPALITY and len(parts) >= 3:
+        if m and MUNICIPALITY and COMP_TOWN_FROM_PARCEL and len(parts) >= 3:
             parts[1] = find_town(details.get(m.group(1)), {"cityName": parts[1]}) or parts[1]
         if len(parts) >= 3 and not _same_town(parts[1], town):
             c["crosses_boundary"] = True

@@ -199,7 +199,7 @@ SOFT_DISTRESS = _P(r"\bsold as[- ]is\b", r"\bas[- ]is\b", r"bring your (ideas|vi
 UPKEEP = _P(r"move[- ]in (ready|now)", r"\bmove right in\b", r"well[- ](maintained|cared)",
             r"meticulous", r"pride of ownership", r"\bgorgeous\b", r"\bnewer\b",
             r"\bupdated\b", r"\bupdates\b", r"turn[- ]?key", r"\bpristine\b")
-STRICT_WORDS = False      # proposed (round 3), off until reported
+STRICT_WORDS = True       # round 4: on (Paul, 2026-12-10)
 # a negation shortly before the phrase cancels it ("no TLC needed", "not a fixer")
 _NEG = re.compile(r"\b(no|not|without|never|zero|none|doesn'?t|don'?t|isn'?t|nothing)\b[\w\s'-]{0,25}$", re.I)
 # ... and so does a phrase followed by "needed? no" style wording
@@ -222,14 +222,18 @@ def listing_check(rating: Optional[str], confidence: Optional[str], text: Option
     for the same sale. Clear distress wording pulls a rating of C4 or better
     one step down (C5 wording: never better than C5). Clear renovation
     wording lifts a C4 or worse one step only when the photos did not show the
-    house fully (confidence below "photos"). note is None when nothing changed."""
+    house fully (confidence below "photos"). note is None when nothing changed,
+    or a "flag only" note when soft wording was set aside (STRICT_WORDS)."""
     if not rating or rating not in CONDITIONS or not text:
         return rating, None
     bad = _live_hits(DISTRESS, text)
+    flag = None
     if STRICT_WORDS and bad:
         soft = set(_live_hits(SOFT_DISTRESS, text))
         if set(bad) <= soft and _live_hits(UPKEEP, text):
-            bad = []                 # one soft phrase against upkeep praise: not distress
+            flag = ("flag only: the listing says " + ", ".join(f'"{x}"' for x in dict.fromkeys(bad))
+                    + f" but also praises the upkeep; the photo rating {rating} stands")
+            bad = []                 # soft phrases against upkeep praise: not distress
     major = _live_hits(C5_NEG, text)
     good = _live_hits(RENOVATED, text)
     i = CONDITIONS.index(rating)
@@ -247,4 +251,15 @@ def listing_check(rating: Optional[str], confidence: Optional[str], text: Option
         words = ", ".join(f'"{x}"' for x in dict.fromkeys(good))
         return new, (f"photos said {rating} without showing the whole house, and the listing "
                      f"says {words}: counted as {new}")
-    return rating, None
+    return rating, flag
+
+
+def strong_distress(text: Optional[str]) -> list[str]:
+    """Distress phrases that override a photo rating on their own (TLC, needs
+    work, fixer, handyman, investor special, diamond in the rough, ... and the
+    C5 wording); soft phrases ("as-is", "bring your ideas") are not counted."""
+    if not text:
+        return []
+    soft = set(_live_hits(SOFT_DISTRESS, text))
+    hits = [h for h in _live_hits(DISTRESS, text) if h not in soft] + _live_hits(C5_NEG, text)
+    return list(dict.fromkeys(hits))

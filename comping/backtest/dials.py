@@ -8,12 +8,13 @@ Dials turned off:
 - trend:        no time (market trend) line
 - neighborhood: no same-plat / street / era / lot preference in ranking and weights
 - bath_guard:   bath rates as fitted (no grouped-data check value, no caps)
-- local_first:  no town-and-plat-first step before ranking
 - deed_only:    deed-only comps weighted like listed sales
-Proposed changes turned on:
+- strict_words: soft distress phrases ("bring your ideas", "as-is") override the
+                photos again, as before round 4
+- honesty:      no round-4 grade-honesty caps (grades and ranges only)
+Changes turned on (not in use):
 - weight_cap:   no comp carries more than half the weight when 3+ comps are used
-- strict_words: one soft distress phrase ("bring your ideas", "as-is") does not
-                override the photos when the listing praises the upkeep
+- local_first:  town-and-plat-first step before ranking (off since round 4)
 Results are compared with the house's sold price (signed % miss).
 """
 from __future__ import annotations
@@ -24,8 +25,8 @@ from pathlib import Path
 from typing import Iterable
 
 DIALS = ("condition", "style", "lot", "trend", "neighborhood",
-         "bath_guard", "local_first", "deed_only")
-WHATIFS = ("weight_cap", "strict_words")
+         "bath_guard", "deed_only", "strict_words", "honesty")
+WHATIFS = ("weight_cap", "local_first")
 _PREFIX = {"condition": ("cond:",), "style": ("style:",), "lot": ("lot",), "trend": ("time",)}
 
 
@@ -47,9 +48,9 @@ def whatif(name: str):
         with _set(rec, "MAX_SHARE", 0.5):
             yield
         return
-    if name == "strict_words":
-        import comping.condition_fallback as cf
-        with _set(cf, "STRICT_WORDS", True):
+    if name == "local_first":
+        import comping.pipeline.rank as rank_mod
+        with _set(rank_mod, "LOCAL_FIRST", True):
             yield
         return
     raise KeyError(name)
@@ -70,8 +71,14 @@ def dial_off(name: str):
         with _set(gate, "_guard_baths", lambda *a, **k: None):
             yield
         return
-    if name == "local_first":
-        with _set(rank_mod, "LOCAL_FIRST", False):
+    if name == "strict_words":
+        import comping.condition_fallback as cf
+        with _set(cf, "STRICT_WORDS", False):
+            yield
+        return
+    if name == "honesty":
+        import comping.pipeline.run as run_mod
+        with _set(run_mod, "HONESTY", False):
             yield
         return
     if name == "deed_only":

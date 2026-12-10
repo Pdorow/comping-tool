@@ -653,10 +653,11 @@ class Runner:
 def match_suggestion(address: str, texts: list) -> Optional[int]:
     """Index of the suggestion that is this address: same house number and
     street name. None when nothing matches."""
-    m = re.match(r"\s*(\d+)\s+(.+?)(?:,|$)", address or "")
+    # house numbers may carry a grid letter (rural Wisconsin: "W4748", "N7650")
+    m = re.match(r"\s*([NSEW]?\d+)\s+(.+?)(?:,|$)", address or "", re.I)
     if not m:
         return None
-    number, street = m.group(1), m.group(2).lower().split()
+    number, street = m.group(1).lower(), m.group(2).lower().split()
     name = street[0] if street else ""
     for i, t in enumerate(texts):
         tl = (t or "").lower()
@@ -930,8 +931,23 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
         todo = [(lo, hi, True) for lo, hi in area_windows(eff, months)]
         while todo:
             lo, hi, may_split = todo.pop(0)
-            rows = run.apply_filters(filter_values(lo, hi, wide_band, miles),
-                                     f"area {miles:g} mi {lo}..{hi}")
+            try:
+                rows = run.apply_filters(filter_values(lo, hi, wide_band, miles),
+                                         f"area {miles:g} mi {lo}..{hi}")
+            except SecurityStop:
+                raise
+            except CaptureError as e:
+                if not area_seen:
+                    raise
+                # one area window that never answers (a stall, not a sign-out):
+                # keep the sales already seen rather than lose the house
+                run.log(f"area pull: {miles:g} mi, {lo} to {hi}: no answer ({e}); "
+                        "window skipped, keeping the sales already seen")
+                try:
+                    run.page.keyboard.press("Escape")
+                except Exception:
+                    pass
+                continue
             for r in sold_sales(rows, sid):
                 area_seen[(mapper._pid(r, None), str(mapper._row_date(r)))] = 1
             capped = len(rows) >= ROW_CAP
@@ -1186,6 +1202,23 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
             if miles != ladder[-1]:
                 run.log(f"pick {area['name']}: {len(listed)} qualify within {miles:g} mi "
                         f"(want {need}): widening")
+        text_log = None
+        if plan.get("screen_text") and listed:
+            # round 4: open candidates' listings (their photo viewers, which
+            # load the listing words) to screen out duplexes and comp-only
+            # listings, and for a fixer pick to find strong distress wording
+            def read(row):
+                pid_ = row["property_id"]
+                return run.rec.details.get(pid_) if run.open_viewer(pid_) else None
+            got, text_log = bp.pick_by_text(listed, int(plan.get("nth") or 7),
+                                            area.get("pick"), read)
+            chosen = None if not got else {
+                "property_id": got["property_id"], "address": f"{got['address']}, WI",
+                "sold": got["sold"], "price": got["price"], "how": got["how"],
+                "effective_date": (date.fromisoformat(got["sold"])
+                                   - timedelta(days=30)).isoformat()}
+            run.log(f"pick {area['name']}: {len(text_log)} listings opened; "
+                    + (chosen["how"] if chosen else "none passed the screen"))
         run.log(f"pilot {area['name']}: {len(sold_sales(rows, sid))} sold rows, "
                 f"{len(listed)} qualify; pick: {chosen['address'] if chosen else 'none'}")
         if chosen and photos_root is not None:
@@ -1210,7 +1243,7 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
                 "miles": miles,
                 "window": [lo.isoformat(), hi.isoformat()], "rows": len(rows),
                 "row_cap_reached": len(rows) >= ROW_CAP, "qualifying": listed,
-                "nth": int(plan.get("nth") or 7), "pick": chosen}
+                "nth": int(plan.get("nth") or 7), "pick": chosen, "text_screen": text_log}
     finally:
         try:
             page.remove_listener("response", run._on_response)

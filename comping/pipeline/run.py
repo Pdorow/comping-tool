@@ -752,6 +752,21 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
         res["sensitivity_unadjusted"] = _unadjusted_sensitivity(
             used, subject, premise, eff, rt, info, recon, res.get("unadjusted_estimates") or {})
         res["unadjusted"] = {r.comp_id: r.unadjusted for r in rows if r.unadjusted}
+    if HONESTY:
+        from comping.compute.honesty import OUTSIDE_BAND, honesty_caps
+        hcap, hwhy, hflags, hwide = honesty_caps(
+            subject.valued_characteristics(premise), used, recon.weights,
+            adjusted={r.comp_id: r.adjusted for r in rows},
+            condition_conflict=deal.get("subject_condition_conflict"),
+            fact_sources=deal.get("subject_fact_sources"))
+        if hcap:
+            before = g1
+            g1 = GRADES[max(GRADES.index(g1), GRADES.index(hcap))]
+            why1 = why1 + [w + ("" if g1 != before else " (no change)") for w in hwhy]
+        res["flags"].extend(hflags)
+        if hwide:
+            recon.range_low = min(recon.range_low, round(recon.point * (1 - OUTSIDE_BAND), -3))
+            recon.range_high = max(recon.range_high, round(recon.point * (1 + OUTSIDE_BAND), -3))
     recon.grade_before_caps, recon.grade, recon.grade_reasons = g0, g1, why0 + why1
     res.update(recon=recon, grade=g1, grade_before_caps=g0, grade_reasons=why0 + why1,
                ok=True)
@@ -761,6 +776,7 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
 PROVISIONAL_BAND = 0.08
 WIDEN_STEPS = ((12, 0.25), (18, 0.25), (24, 0.35))   # months, size band
 RESERVE_MAX = 30                                       # reserve sales screened at most
+HONESTY = True        # round 4 grade-honesty caps (comping.compute.honesty)
 WIDENED_BAND = 0.10                                    # range at least +/-10% when widened
 
 

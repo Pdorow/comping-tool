@@ -206,6 +206,38 @@ def characteristics_from(row: Optional[dict], detail: Optional[dict]) -> Charact
     )
 
 
+# listing words that make a sale no test of a single-family market price
+COMP_ONLY = re.compile(r"\b(1|one)[- ]?party\b|for comp(arable)?s? purposes|comp purposes only|"
+                       r"entered for comp", re.I)
+MULTI_UNIT = re.compile(r"\bduplex\b|\btwo[- ]family\b|\b(two|2)[- ]units?\b|"
+                        r"\b(two|2) (spacious |separate |rental )units\b|"
+                        r"\bupper (and|&) lower (units?|flats?)\b", re.I)
+# the listing says the lower level is finished living space
+FINISHED_LOWER = re.compile(r"\b(finished|remodeled|updated|completed)\s+(lower[- ]level|basement|ll|bsmt)\b|"
+                            r"\blower[- ]level\s+(family|rec(reation)?|living)\s+room\b|"
+                            r"\bfinished\s+(lower|walk[- ]?out)\b", re.I)
+
+
+def not_market_sale(detail: Optional[dict], closing: Optional[date] = None) -> Optional[str]:
+    """Plain-words reason when the listing shows this is no single-family market
+    sale: a listing entered only for comps (one-party, never offered), or a
+    duplex / two-unit house. None otherwise, or when there is no listing text."""
+    text = (detail or {}).get("details") or ""
+    if not text:
+        return None
+    if COMP_ONLY.search(text):
+        from comping.condition_fallback import listing_speaks_for_sale
+        ld = to_date((detail or {}).get("mlsListingDate"))
+        if closing is None or listing_speaks_for_sale(ld, closing):
+            return "listing entered for comps only (never offered on the market)"
+    if MULTI_UNIT.search(text):
+        return "the listing says duplex or two units: not a single-family house"
+    return None
+
+
+SIZE_CONFLICT = 1.20    # assessor living area over the above-grade size by more than 20%
+
+
 ASSESSOR_SOURCE = "assessor"
 MERGE_FACTS = ("gla_sf", "bsmt_finished_sf", "beds", "baths_full", "baths_half",
                "year_built", "garage_stalls", "garage_type", "lot_acres")
@@ -300,12 +332,44 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
             # 2,685 against 2,293 living and a 2,718 MLS total), so the living
             # area stays the above-grade size and the assessor figure is a total
             merged.total_finished_sf = max(merged.gla_sf, ch.total_finished_sf or 0)
+            src["gla_sf"] = (f"{ps_src.get('gla_sf', 'PropStream')} above-grade size (the "
+                             f"assessor's {merged.gla_sf:,.0f} counts the finished lower level)")
             merged.gla_sf, merged.gla_basis = ch.gla_sf, sizes.ABOVE
-            src["gla_sf"] = ps_src.get("gla_sf", "PropStream")
+        elif (ch.gla_basis == sizes.ABOVE and ch.gla_sf
+              and merged.gla_sf > ch.gla_sf * SIZE_CONFLICT
+              and (FINISHED_LOWER.search(detail.get("details") or "")
+                   or (tot and tot > ch.gla_sf * sizes.MLS_OVER))):
+            # round 4: the assessor's living area is more than 20% over the
+            # PropStream/MLS above-grade size and the listing (or the MLS total)
+            # points to a finished lower level: keep the above-grade size and
+            # count the rest as finished basement (1032 Stonehaven: 2,272
+            # against 1,700, "recently finished lower level")
+            extra_sf = merged.gla_sf - ch.gla_sf
+            if ch.bsmt_total_sf:
+                extra_sf = min(extra_sf, ch.bsmt_total_sf)
+            src["gla_sf"] = (f"{ps_src.get('gla_sf', 'PropStream')} above-grade size (the "
+                             f"assessor's {merged.gla_sf:,.0f} counts the finished lower level)")
+            merged.total_finished_sf = max(merged.gla_sf, ch.total_finished_sf or 0)
+            merged.gla_sf, merged.gla_basis = ch.gla_sf, sizes.ABOVE
+            if not merged.bsmt_finished_sf:
+                merged.bsmt_finished_sf = round(extra_sf)
+                src["bsmt_finished_sf"] = ("assessor living area minus the above-grade size "
+                                           "(size conflict over 20%)")
         elif not (ch.gla_basis == "mls" and same):
             merged.gla_basis = sizes.ABOVE
             if ch.gla_basis == "mls" and ch.gla_sf and ch.gla_sf > merged.gla_sf * sizes.MLS_OVER:
                 merged.total_finished_sf = ch.gla_sf
+    if (merged.bsmt_finished_sf is None and not a
+            and merged.gla_basis == sizes.ABOVE and merged.gla_sf
+            and merged.total_finished_sf
+            and merged.total_finished_sf > merged.gla_sf * sizes.MLS_OVER):
+        # round 4: no assessor record (the lookup failed, or no source):
+        # finished basement = the MLS total finished size minus above grade
+        b = merged.total_finished_sf - merged.gla_sf
+        if merged.bsmt_total_sf:
+            b = min(b, merged.bsmt_total_sf)
+        merged.bsmt_finished_sf = round(b)
+        src["bsmt_finished_sf"] = "MLS total finished size minus the above-grade size"
     return merged, src
 
 
@@ -614,6 +678,12 @@ def comp_from(row: Optional[dict], detail: Optional[dict],
             sale_type = "other"
             log.append("not arm's length: a deed-only transfer below the house's own "
                        "earlier listed sale is left out as a comp")
+
+    bad = not_market_sale(detail, closing)
+    if bad:
+        log.append(f"left out as a comp: {bad}")
+        if sale_type == "arms_length":
+            sale_type = "other"
 
     iset, note = select_image_set(detail, closing)
     log.append(f"{PHOTO_OK_PREFIX} {iset['date']} ({len(iset['urls'])} images)" if iset

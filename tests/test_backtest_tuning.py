@@ -1,5 +1,6 @@
 """Back-test tuning tools: one-fact override, dial what-ifs, listed-sale check."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -106,6 +107,9 @@ def test_local_first_keeps_town_and_plat_when_three_exist():
     far = [Comp(comp_id="f", address="9 B St, Elkhorn, WI", distance_mi=1.6),
            Comp(comp_id="t", address="2 C St, Delavan, WI", distance_mi=0.4)]
     kept, rest, note = rank.local_first(near + far, s)
+    assert len(kept) == 5 and not rest            # off since round 4
+    with dials.whatif("local_first"):
+        kept, rest, note = rank.local_first(near + far, s)
     assert {c.comp_id for c in kept} == {"n0", "n1", "n2"} and len(rest) == 2 and note
     kept, rest, note = rank.local_first(near[:2] + far, s)
     assert len(kept) == 4 and not rest            # too few local: widen, never no value
@@ -168,12 +172,15 @@ def test_strict_words_keeps_soft_phrases_from_overriding_praise():
     import comping.condition_fallback as cf
     praise = "Move in NOW! Gorgeous floors. Bring your ideas. Sold As-Is."
     strong = "Diamond in the rough, needs TLC. Newer roof."
-    assert cf.listing_check("C4", "photos", praise)[0] == "C5"      # current rule
-    with dials.whatif("strict_words"):
-        assert cf.listing_check("C4", "photos", praise)[0] == "C4"
-        assert cf.listing_check("C4", "photos", strong)[0] == "C5"
-        assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.")[0] == "C5"
-    assert cf.STRICT_WORDS is False
+    new, note = cf.listing_check("C4", "photos", praise)
+    assert new == "C4" and note.startswith("flag only")             # round 4: on
+    assert cf.listing_check("C4", "photos", strong)[0] == "C5"
+    assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.")[0] == "C5"
+    with dials.dial_off("strict_words"):
+        assert cf.listing_check("C4", "photos", praise)[0] == "C5"  # the round-3 rule
+    assert cf.STRICT_WORDS is True
+    assert cf.strong_distress(praise) == []
+    assert "needs TLC" in " ".join(cf.strong_distress(strong)) or cf.strong_distress(strong)
 
 
 def test_market_answer_rejects_comp_only_listings_and_duplexes(tmp_path):
@@ -192,3 +199,141 @@ def test_market_answer_rejects_comp_only_listings_and_duplexes(tmp_path):
     assert "duplex" in market_answer(f)[1]
     cap("Charming ranch with a big yard.")
     assert market_answer(f) == (True, None)
+
+
+# ---------------------------------------------------------------- round 4
+
+def _ch(**k):
+    from comping.models import Characteristics
+    return Characteristics(**k)
+
+
+def test_size_conflict_keeps_above_grade_and_counts_rest_as_basement():
+    from comping.propstream import mapper
+    ch = _ch(gla_sf=1700, gla_basis="above_grade", bsmt_total_sf=760)
+    det = {"details": "The recently finished lower level adds valuable square footage."}
+    rec = {"found": True, "gla_sf": 2272}
+    m, src = mapper.merge_facts(ch, None, det, rec)
+    assert m.gla_sf == 1700 and m.bsmt_finished_sf == 572
+    assert "counts the finished lower level" in src["gla_sf"]
+    assert "size conflict" in src["bsmt_finished_sf"]
+    m, src = mapper.merge_facts(ch, None, {"details": "Cute ranch."}, rec)
+    assert m.gla_sf == 2272                    # no sign of a finished lower level
+
+
+def test_missing_basement_from_mls_total_when_assessor_fails():
+    from comping.propstream import mapper
+    ch = _ch(gla_sf=1140, gla_basis="above_grade", total_finished_sf=2280)
+    m, src = mapper.merge_facts(ch, None, {}, {"found": False, "failed": "madison"})
+    assert m.bsmt_finished_sf == 1140 and "MLS total" in src["bsmt_finished_sf"]
+    m, src = mapper.merge_facts(ch, None, {}, {"found": True, "gla_sf": 1140,
+                                               "bsmt_finished_sf": 0})
+    assert m.bsmt_finished_sf == 0             # the assessor's figure stands
+
+
+def test_not_market_sale_words():
+    from comping.propstream import mapper
+    assert "comps only" in mapper.not_market_sale({"details": "1- Party Listing - For comp purposes only."})
+    assert "duplex" in mapper.not_market_sale({"details": "This duplex is a rare find."})
+    assert "duplex" in mapper.not_market_sale({"details": "Great 2-unit with upper and lower flats"})
+    assert mapper.not_market_sale({"details": "Charming ranch; walk up/down to the park."}) is None
+    assert mapper.not_market_sale({}) is None
+
+
+def test_honesty_caps():
+    from comping.compute.honesty import honesty_caps
+    from comping.models import Comp
+    comps = [Comp(comp_id=k, characteristics=_ch(lot_acres=lot, gla_sf=1800))
+             for k, lot in (("a", 0.3), ("b", 0.4), ("c", 0.45))]
+    w = {"a": 0.34, "b": 0.33, "c": 0.33}
+    cap, why, flags, wide = honesty_caps(_ch(lot_acres=1.4, gla_sf=1990), comps, w)
+    assert cap == "D" and wide and "3 times" in flags[0]
+    cap, why, flags, wide = honesty_caps(_ch(lot_acres=0.3, gla_sf=1800), comps, w)
+    assert cap is None and not why and not wide
+    w1 = {"a": 0.64, "b": 0.2, "c": 0.16}
+    cap, why, _, _ = honesty_caps(_ch(lot_acres=0.3, gla_sf=1800), comps, w1,
+                                  adjusted={"a": 400000, "b": 330000, "c": 340000})
+    assert cap == "D" and "one carrying 64%" in why[0]
+    cap, _, _, _ = honesty_caps(_ch(lot_acres=0.3, gla_sf=1800), comps, w1,
+                                adjusted={"a": 335000, "b": 330000, "c": 340000})
+    assert cap is None                         # the others agree with it
+    cap, why, _, _ = honesty_caps(_ch(lot_acres=0.3, gla_sf=1800), comps, w,
+                                  condition_conflict="photos said C4 ...")
+    assert cap == "D"
+    cap, why, _, _ = honesty_caps(_ch(lot_acres=0.3, gla_sf=1800), comps, w, fact_sources={
+        "gla_sf": "PropStream above-grade size (the assessor's 2,272 counts the finished lower level)"})
+    assert cap == "C"
+
+
+def test_assessor_errors_retry_twice_then_mark_failed_and_carry_on():
+    from comping.assessor import gather as g
+    from comping.assessor.accurate import AssessorBlocked
+
+    class Flaky:
+        calls = 0
+
+        def lookup(self, parcel, address):
+            Flaky.calls += 1
+            raise AssessorBlocked("Madison parcel layer error: {'code': 400}")
+
+        def __exit__(self, *a):
+            pass
+    cap = {"x": 1}
+    tg = [{"pid": str(i), "city": "Madison", "parcel": None, "address": f"{i} A St",
+           "kind": "area"} for i in range(4)]
+    slept, logs = [], []
+    orig = (g.targets, g.source_for, g.adds_nothing, g._is_cached, g.municipality_names
+            if hasattr(g, "municipality_names") else None)
+    g.targets = lambda c, s: tg
+    g.source_for = lambda city, m, n: ("madison", None)
+    g.adds_nothing = lambda name, t: False
+    g._is_cached = lambda *a: False
+    try:
+        recs = g.gather(cap, "0", Path("."), log=logs.append, clients={"madison": Flaky()},
+                        sleep=slept.append)
+    finally:
+        g.targets, g.source_for, g.adds_nothing, g._is_cached = orig[:4]
+    assert Flaky.calls == 3 and slept == [15.0, 45.0]
+    assert all(r.get("failed") == "madison" for r in recs.values()) and len(recs) == 4
+    assert any("marked failed" in m for m in logs)
+
+    class Blocked(Flaky):
+        def lookup(self, parcel, address):
+            raise AssessorBlocked("portal returned a CAPTCHA page at https://x")
+    g.targets = lambda c, s: tg
+    g.source_for = lambda city, m, n: ("madison", None)
+    g.adds_nothing = lambda name, t: False
+    g._is_cached = lambda *a: False
+    try:
+        with pytest.raises(AssessorBlocked):
+            g.gather(cap, "0", Path("."), log=logs.append, clients={"madison": Blocked()},
+                     sleep=slept.append)
+    finally:
+        g.targets, g.source_for, g.adds_nothing, g._is_cached = orig[:4]
+
+
+def test_pick_by_text_fixer_and_screen():
+    rows = [{"rank": i + 1, "property_id": str(i), "address": f"{i} A St, X",
+             "sold": "2026-09-01", "price": 300000.0} for i in range(12)]
+    texts = {"0": "Lovely ranch, move-in ready.", "1": "This duplex is a rare find.",
+             "2": "Diamond in the rough! Needs TLC.", "6": "1- Party Listing - for comp purposes only.",
+             "7": "Bright colonial."}
+    read = lambda r: {"details": texts.get(r["property_id"], "Nice house."),
+                      "mlsListingDate": 1785603600000}
+    got, log = bp.pick_by_text(rows, 7, "fixer_words", read)
+    assert got["property_id"] == "2" and "fixer by listing words" in got["how"]
+    got, log = bp.pick_by_text(rows, 7, None, read)
+    assert got["property_id"] == "7" and log[0]["bad"].startswith("listing entered")
+    no_fix = lambda r: {"details": "Nice house.", "mlsListingDate": 1785603600000}
+    got, log = bp.pick_by_text(rows, 7, "fixer_words", no_fix)
+    assert got["property_id"] == "6" and got["how"].startswith("no strong distress")
+    assert len(log) <= bp.MAX_OPEN
+    got, _ = bp.pick_by_text(rows, 7, None, lambda r: None)       # nothing can be opened
+    assert got is None
+
+
+def test_match_suggestion_grid_letter_house_numbers():
+    from comping.propstream.runner import match_suggestion
+    assert match_suggestion("W4748 Overlook Dr, Elkhorn, WI", ["W4748 Overlook Dr, Elkhorn, WI 53121"]) == 0
+    assert match_suggestion("4748 Overlook Dr, Elkhorn, WI", ["W4748 Overlook Dr, Elkhorn, WI 53121"]) is None
+    assert match_suggestion("415 Sunny Hill Dr, Elkhorn", ["415 Sunny Hill Dr, Elkhorn, WI"]) == 0

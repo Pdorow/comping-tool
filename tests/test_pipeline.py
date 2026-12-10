@@ -459,7 +459,10 @@ def test_thin_area_sample_falls_back_to_starter_and_caps_grade(store):
     deal = mult_deal(rates=MULT_PCT_ROWS)
     deal["area_sales"] = deal["area_sales"][:25]
     out = run_deal(deal, store)
-    assert out["status"] in ("complete", "needs_review"), out["escalation_reasons"]
+    # round 4: the grade-honesty rule may cap this thin case at D (one comp
+    # carrying most of the weight); the run still values the house
+    assert out["status"] in ("complete", "needs_review", "needs_human"), out["escalation_reasons"]
+    assert out["arv"] is not None and out["market_as_is"] is not None
     rates = {r["line"]: r for r in out["rates_used"]}
     for ln in PROPERTY_LINES:
         r = rates[ln]

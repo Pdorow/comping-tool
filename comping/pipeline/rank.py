@@ -237,7 +237,7 @@ def select_used(ranked: list[tuple[Comp, float]], subject: Subject, premise: str
 
 # ------------------------------------------------------------ town and plat first
 
-LOCAL_FIRST = True
+LOCAL_FIRST = False      # round 4: off (it changed no new house and hurt Delavan)
 LOCAL_MI = 1.0
 
 

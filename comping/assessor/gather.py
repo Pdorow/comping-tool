@@ -8,10 +8,13 @@ so re-running only fetches what is new.
 from __future__ import annotations
 
 import json
+import re
+import time
 from datetime import date as _date
 from pathlib import Path
 from typing import Callable, Optional
 
+from comping.assessor.accurate import AssessorBlocked
 from comping.propstream import mapper
 
 # PropStream postal city -> assessor source. Accurate Appraisal: a postal city
@@ -151,14 +154,29 @@ def _open(name: str, data_dir: Path, log):
     raise ValueError(name)
 
 
+MAX_RETRIES = 2                 # per source per run (round 4)
+RETRY_BACKOFF_S = (15.0, 45.0)
+_BLOCK = re.compile(r"captcha|log ?in|sign ?in|blocked|denied|forbidden|\b403\b|\b429\b|"
+                    r"too many requests|unexpected page|returned an? [\w-]+ page", re.I)
+
+
+def is_block(e: Exception) -> bool:
+    """A block, CAPTCHA or sign-in page (stop, never retry) rather than an
+    ordinary error (retry with backoff)."""
+    return bool(_BLOCK.search(str(e)))
+
+
 def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optional[str] = None,
            log: Callable[[str], None] = print, client=None, clients: Optional[dict] = None,
-           scope: str = "all") -> dict:
+           scope: str = "all", sleep: Callable[[float], None] = time.sleep) -> dict:
     """{pid: record} for every target whose city has a source (records with
     found=False are kept so the caller can count misses). Each property's
     source is chosen from its postal city (source_for). Stops at the first
-    AssessorBlocked (raised). client: an Accurate client (tests); clients:
-    {source name: client}."""
+    block, CAPTCHA or sign-in page (raised). Any other error from a source is
+    retried at most MAX_RETRIES times per source per run, with backoff; then
+    the source is marked failed for the rest of the run ({"found": False,
+    "failed": name}) and the run carries on. client: an Accurate client
+    (tests); clients: {source name: client}."""
     from comping.assessor.accurate import municipality_names
     names = municipality_names(data_dir)
     tg = targets(capture, subject_id)
@@ -205,26 +223,54 @@ def gather(capture: dict, subject_id: str, data_dir: Path, municipality: Optiona
         parts.append(f"{deferred} area sales left for later")
     log(", ".join(parts))
     done = 0
+    errors: dict = {}           # source name -> errors this run
+    failed: set = set()         # sources marked failed this run
+
+    def look(t, name, muni):
+        c = get(name)
+        if name == "accurate":
+            rec = None
+            for m in muni:                       # village, then town ...
+                # a Town's parcels carry a nearby city's postal name: match
+                # them by parcel number only, never by street address
+                kind = c.municipality_kind(m) if hasattr(c, "municipality_kind") else None
+                if kind == "Town" and not t["parcel"]:
+                    continue
+                rec = c.lookup(m, t["parcel"], t["address"], parcel_only=True) \
+                    if kind == "Town" else c.lookup(m, t["parcel"], t["address"])
+                if rec is not None:
+                    break
+        elif name == "assessordata":
+            rec = c.lookup(t["parcel"], t["address"], city=t["city"])
+        else:
+            rec = c.lookup(t["parcel"], t["address"])
+        return rec
+
     try:
         for t, src, cached in plan:
             name, muni = src
-            c = get(name)
-            if name == "accurate":
-                rec = None
-                for m in muni:                       # village, then town ...
-                    # a Town's parcels carry a nearby city's postal name: match
-                    # them by parcel number only, never by street address
-                    kind = c.municipality_kind(m) if hasattr(c, "municipality_kind") else None
-                    if kind == "Town" and not t["parcel"]:
-                        continue
-                    rec = c.lookup(m, t["parcel"], t["address"], parcel_only=True) \
-                        if kind == "Town" else c.lookup(m, t["parcel"], t["address"])
-                    if rec is not None:
+            if name in failed:
+                recs[t["pid"]] = {"found": False, "failed": name}
+                continue
+            while True:
+                try:
+                    rec = look(t, name, muni)
+                    break
+                except AssessorBlocked as e:
+                    if is_block(e):          # a block, CAPTCHA or sign-in page: stop
+                        raise
+                    errors[name] = errors.get(name, 0) + 1
+                    if errors[name] > MAX_RETRIES:
+                        failed.add(name)
+                        log(f"assessor: {SOURCE_LABELS.get(name, name)} failed "
+                            f"{errors[name]} times this run ({e}); marked failed, the "
+                            "remaining properties keep PropStream facts")
+                        rec = {"found": False, "failed": name}
                         break
-            elif name == "assessordata":
-                rec = c.lookup(t["parcel"], t["address"], city=t["city"])
-            else:
-                rec = c.lookup(t["parcel"], t["address"])
+                    wait = RETRY_BACKOFF_S[errors[name] - 1]
+                    log(f"assessor: {SOURCE_LABELS.get(name, name)} error ({e}); retry "
+                        f"{errors[name]} of {MAX_RETRIES} in {wait:g} s")
+                    sleep(wait)
             recs[t["pid"]] = rec if rec is not None else {"found": False}
             if rec is not None:
                 rec.setdefault("source_name", name)
@@ -258,11 +304,18 @@ def coverage(capture: dict, subject_id: str, recs: dict,
     else:
         note = (f"Property facts from the {SOURCE_LABELS[src[0]]} for "
                 f"{sum(found.values())} of {len(tg)} properties; PropStream for the rest.")
-        if not srec.get("found"):
+        if srec.get("failed"):
+            note += (" The lookup failed for the subject (the source returned errors), so "
+                     "its facts are from PropStream and the MLS.")
+        elif not srec.get("found"):
             note += " The subject was not found there."
+    bad = sorted({r["failed"] for r in recs.values() if r.get("failed")})
+    if bad:
+        note += (" Marked failed during this run after repeated errors: "
+                 + ", ".join(SOURCE_LABELS.get(b, b) for b in bad) + ".")
     return {"subject_city": city, "subject_source": src[0] if src else None,
             "subject_found": bool(srec.get("found")), "looked_up": len(tg),
-            "found_by_source": found, "note": note}
+            "found_by_source": found, "failed_sources": bad, "note": note}
 
 
 def fill_rates(deal: dict) -> dict:

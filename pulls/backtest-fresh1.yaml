@@ -1,0 +1,113 @@
+# Back-test FRESH round 1 (round 4): 10 houses the tool has never seen.
+# Written 2026-12-10 and committed with the code freeze (tag backtest-freeze-1),
+# before any pick was made or any value seen.
+#
+# Filters (same as rounds 2-3): sold 2 to 8 months before the pick date; an
+# ordinary arm's-length single-family sale; LISTED (MLS) sales only; price band;
+# the area's towns; living area 600-4000 sq ft; no unit numbers.
+#
+# Two picks per area. Qualifying sales are put in date order, newest first
+# (ties by property id).
+# - Ordinary pick: the 7th qualifying sale (the last when fewer).
+# - Fixer pick: the first qualifying sale, in that date order, whose own
+#   listing (for this sale) has STRONG distress wording (TLC, needs work,
+#   fixer, handyman, investor special, diamond in the rough, contractor
+#   special, rehab ..., and the C5 wording such as major repairs); soft words
+#   alone ("as-is", "bring your ideas") do not count. At most 10 listings are
+#   opened; if none has strong wording, the ordinary pick is used instead.
+# Screen before pulling (needs each candidate's listing words, read by
+# opening its photo viewer in the results table): a duplex / two-unit house,
+# a one-party or "for comp purposes only" listing, or a listing that cannot
+# be opened is passed over for the next row (Nth, N+1, ..., then N-1, ...).
+# At most 14 listings opened per pick in all.
+#
+# Seeds: from saved single-family addresses (backtest captures) in the area's
+# towns, the address farthest from every house already used and every earlier
+# seed, then from the seed already chosen (ties by address). The first seed of
+# each area takes the ordinary pick, the second the fixer pick. Sparse areas
+# widen 1 -> 2 -> 3 miles until 14 sales qualify.
+# Excluded: every house picked in the pilot and tuning rounds (including the
+# replaced condos, the duplex and the comp-only listing).
+pick_date: 2026-12-10
+months_min: 2
+months_max: 8
+nth: 7
+miles: 1.0
+miles_ladder: [1.0, 2.0, 3.0]
+min_qualifying: 14
+sqft: [600, 4000]
+listed_only: true
+screen_text: true
+exclude:
+  - "1019 glenview ave"
+  - "1032 stonehaven dr"
+  - "1074 mobile st"
+  - "1218 georgia ave"
+  - "129 s curtis st #1121"
+  - "132 s 2nd st"
+  - "1470 s 92nd st"
+  - "149 w wabash ave"
+  - "1520 carmen ave"
+  - "1523 murray ave"
+  - "1913 windom way"
+  - "2126 e mifflin st"
+  - "2201 s 74th st"
+  - "28 spencer st"
+  - "2824 s 8th st"
+  - "2910 w mitchell st"
+  - "3420 s 12th st"
+  - "3902 paus st"
+  - "431 dunbar ave"
+  - "4810 ilene ln"
+  - "620 s 61st st #622"
+  - "638 n hine ave"
+  - "649 gerard st"
+  - "7000 w stevenson st"
+  - "735 s 2nd st"
+  - "955 liberty blvd #104"
+areas:
+  - name: Madison area ordinary
+    seed: "3509 Graceland Ave, Madison, WI"
+    towns: [madison, monona, middleton, fitchburg, sun prairie]
+    price: [200000, 500000]
+  - name: Madison area fixer
+    seed: "615 E Johnson St, Madison, WI"
+    towns: [madison, monona, middleton, fitchburg, sun prairie]
+    price: [200000, 500000]
+    pick: fixer_words
+  - name: Milwaukee ordinary
+    seed: "2402 S 96th St, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+  - name: Milwaukee fixer
+    seed: "841 S 105th St, Milwaukee, WI"
+    towns: [milwaukee]
+    price: [100000, 500000]
+    pick: fixer_words
+  - name: Waukesha ordinary
+    seed: "1910 Crossbow Ct, Waukesha, WI"
+    towns: [waukesha]
+    price: [200000, 500000]
+  - name: Waukesha fixer
+    seed: "1226 Market Pl, Waukesha, WI"
+    towns: [waukesha]
+    price: [200000, 500000]
+    pick: fixer_words
+  - name: Elkhorn area ordinary
+    seed: "W4748 Overlook Dr, Elkhorn, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva, darien]
+    price: [200000, 500000]
+  - name: Elkhorn area fixer
+    seed: "2613 Glen Eyrie Ln, Delavan, WI"
+    towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva, darien]
+    price: [200000, 500000]
+    pick: fixer_words
+  - name: Sheboygan area ordinary
+    seed: "417 Center Ave, Sheboygan, WI"
+    towns: [sheboygan, sheboygan falls, kohler]
+    price: [200000, 500000]
+  - name: Sheboygan area fixer
+    seed: "4727 S 12th St, Sheboygan, WI"
+    towns: [sheboygan, sheboygan falls, kohler]
+    price: [200000, 500000]
+    pick: fixer_words

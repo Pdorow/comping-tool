@@ -1186,6 +1186,23 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
             if miles != ladder[-1]:
                 run.log(f"pick {area['name']}: {len(listed)} qualify within {miles:g} mi "
                         f"(want {need}): widening")
+        text_log = None
+        if plan.get("screen_text") and listed:
+            # round 4: open candidates' listings (their photo viewers, which
+            # load the listing words) to screen out duplexes and comp-only
+            # listings, and for a fixer pick to find strong distress wording
+            def read(row):
+                pid_ = row["property_id"]
+                return run.rec.details.get(pid_) if run.open_viewer(pid_) else None
+            got, text_log = bp.pick_by_text(listed, int(plan.get("nth") or 7),
+                                            area.get("pick"), read)
+            chosen = None if not got else {
+                "property_id": got["property_id"], "address": f"{got['address']}, WI",
+                "sold": got["sold"], "price": got["price"], "how": got["how"],
+                "effective_date": (date.fromisoformat(got["sold"])
+                                   - timedelta(days=30)).isoformat()}
+            run.log(f"pick {area['name']}: {len(text_log)} listings opened; "
+                    + (chosen["how"] if chosen else "none passed the screen"))
         run.log(f"pilot {area['name']}: {len(sold_sales(rows, sid))} sold rows, "
                 f"{len(listed)} qualify; pick: {chosen['address'] if chosen else 'none'}")
         if chosen and photos_root is not None:
@@ -1210,7 +1227,7 @@ def pilot_pick(page, area: dict, plan: dict, out: Path,
                 "miles": miles,
                 "window": [lo.isoformat(), hi.isoformat()], "rows": len(rows),
                 "row_cap_reached": len(rows) >= ROW_CAP, "qualifying": listed,
-                "nth": int(plan.get("nth") or 7), "pick": chosen}
+                "nth": int(plan.get("nth") or 7), "pick": chosen, "text_screen": text_log}
     finally:
         try:
             page.remove_listener("response", run._on_response)

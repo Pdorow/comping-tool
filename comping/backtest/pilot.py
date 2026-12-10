@@ -133,6 +133,74 @@ def pick(rows: list[dict], area: dict, n: int, lo: date, hi: date,
             "effective_date": (d - timedelta(days=30)).isoformat()}, listed
 
 
+TEXT_PAGES = 10          # candidate listings opened per pick, in each pass (round 4)
+MAX_OPEN = 14            # listings opened per pick in all (fixer pass plus its fallback)
+
+
+def open_order(listed: list[dict], n: int, mode: Optional[str]) -> list[dict]:
+    """The order in which candidates' listings are opened (round 4). Ordinary:
+    the Nth row, then N+1, N+2, ... then N-1, N-2, ... Fixer by words: date
+    order from the newest. At most TEXT_PAGES either way."""
+    if mode == "fixer_words":
+        return listed[:TEXT_PAGES]
+    k = min(n, len(listed)) - 1
+    return (listed[k:] + listed[:k][::-1])[:TEXT_PAGES]
+
+
+def text_verdict(det: Optional[dict], sold: str) -> dict:
+    """What the listing words say about one candidate: {"opened", "bad"
+    (reason it is no single-family market sale, or None), "fixer" (strong
+    distress phrases in the listing for this sale)}."""
+    from comping.condition_fallback import listing_speaks_for_sale, strong_distress
+    if not det:
+        return {"opened": False, "bad": "listing could not be opened (no photos)", "fixer": []}
+    sd = date.fromisoformat(sold)
+    bad = mapper.not_market_sale(det, sd)
+    text = scrub_prices(det.get("details")) or ""
+    words = (strong_distress(text)
+             if listing_speaks_for_sale(mapper.to_date(det.get("mlsListingDate")), sd) else [])
+    return {"opened": True, "bad": bad, "fixer": words}
+
+
+def pick_by_text(listed: list[dict], n: int, mode: Optional[str],
+                 read: Callable[[dict], Optional[dict]]) -> tuple[Optional[dict], list[dict]]:
+    """(chosen listed row or None, log of what each opened listing said).
+    read(row) opens the candidate's listing and returns its detail (or None).
+    Fixer by words: the first in date order with strong distress wording that
+    passes the screen; when none of the first TEXT_PAGES has it, the ordinary
+    Nth pick. Ordinary: the first in open_order that passes the screen
+    (no unit numbers -- already screened -- no duplex / two-unit, no
+    comp-only listing, listing opened)."""
+    seen: dict = {}
+    log: list[dict] = []
+
+    def look(row):
+        pid = row["property_id"]
+        if pid not in seen:
+            v = text_verdict(read(row), row["sold"])
+            seen[pid] = v
+            log.append({"property_id": pid, "address": row["address"], **v})
+        return seen[pid]
+    if mode == "fixer_words":
+        for row in open_order(listed, n, mode):
+            v = look(row)
+            if v["opened"] and not v["bad"] and v["fixer"]:
+                return dict(row, how="fixer by listing words: " + ", ".join(
+                    f'"{w}"' for w in v["fixer"][:3])), log
+        fallback = "no strong distress wording in the first listings: ordinary pick"
+    else:
+        fallback = None
+    for row in open_order(listed, n, None):
+        if row["property_id"] not in seen and len(seen) >= MAX_OPEN:
+            break                       # page cap for the area reached
+        v = look(row)
+        if v["opened"] and not v["bad"]:
+            nth = row["property_id"] == listed[min(n, len(listed)) - 1]["property_id"]
+            how = f"Nth row (n={n})" if nth else "nearest row to the Nth that passed the screen"
+            return dict(row, how=(fallback + "; " if fallback else "") + how), log
+    return None, log
+
+
 def slug(address: str) -> str:
     import re
     return re.sub(r"[^a-z0-9]+", "-", address.lower()).strip("-")[:80]
@@ -189,8 +257,11 @@ def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
     cond = dict(cond)
     if cond.get("condition"):
         new, note = listing_check(cond["condition"], cond.get("confidence"), text)
-        if note:
-            cond.update(condition=new, note=note, photo_condition=cond["condition"])
+        if note and new != cond["condition"]:
+            cond.update(condition=new, note=note, photo_condition=cond["condition"],
+                        words_override=True)
+        elif note:
+            cond.update(note=note)
         return cond
     yb = (subj.get("characteristics") or {}).get("year_built")
     r = rate_condition(text, listing_date=ld, sale_date=ans["sold"], year_built=yb)
@@ -236,6 +307,8 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
             cond = dict(cond, condition=override.pop("condition"), confidence="photos",
                         note="one-fact re-run")
         s.setdefault("characteristics", {}).update(override)
+    if cond.get("words_override"):
+        prepared["subject_condition_conflict"] = cond.get("note")
     if cond.get("condition"):
         s["condition"] = cond["condition"]
         s["condition_confidence"] = cond.get("confidence") or "photos"

@@ -167,3 +167,11 @@ areas:
   price:
   - 200000
   - 500000
+# Added after the pulls, before any value was seen (2026-12-10): the
+# "Elkhorn area ordinary 1" seed (1192 Center St, Lake Geneva) had no
+# qualifying sale even at 3 miles. Replacement seed by the same rule: the
+# next farthest-point seed in the area (computed on the data as frozen).
+- name: Elkhorn area ordinary 1b
+  seed: 1626 Evergreen Ln, Lake Geneva, WI
+  towns: [elkhorn, delavan, lake geneva, whitewater, lyons, sugar creek, lafayette, bloomfield, geneva, darien]
+  price: [200000, 500000]

@@ -544,3 +544,70 @@ def test_evidence_label_replaces_the_letter_grade_everywhere():
     page = render_report(payload, deal)
     assert "Low confidence" in page and "Good confidence" not in page
     assert "20% or more" in page
+
+
+def test_what_would_move_it_from_one_fact_reruns():
+    from comping.compute.position import lean, signals, what_ifs
+    comps = [{"comp_id": f"c{i}", "address": f"{100 + i} Test St, X, WI", "adjusted": a,
+              "weight": w, "condition": "C4", "rating_status": rs,
+              "condition_confidence": cc, "distance_mi": 0.3 * i, "months": 3}
+             for i, (a, w, rs, cc) in enumerate([(280000, 0.5, "auto", "photos"),
+                                                 (300000, 0.3, "listing_text", "inferred_weak"),
+                                                 (340000, 0.2, "auto", "photos")])]
+    out = {"premise": "as_is", "run_id": "r1",
+           "market_as_is": {"point": 300000, "comps": comps},
+           "sanity": [{"name": "estimate", "implied": 270000, "gap_pct": 11.1,
+                       "text": "x"}]}
+    deal = {"subject": {"condition": "C4", "condition_confidence": "inferred_weak",
+                        "characteristics": {}},
+            "candidates": [{"comp_id": c["comp_id"]} for c in comps],
+            "subject_fact_sources": {"bsmt_finished_sf": "assessor (0); the assessor shows "
+                                     "no finished basement, but the MLS total is 900 sq ft over"}}
+    sig = signals(out, deal["subject_fact_sources"])
+    assert {s["key"] for s in sig} >= {"estimate", "basement_conflict"}
+    assert lean(sig)["lean"] is None                       # no signal is voiced (back-test)
+    assert lean(sig, ("estimate",))["lean"] == "low"
+
+    seen = []
+
+    def fake_run(d, store, rate=True):
+        assert rate is False
+        seen.append(d)
+        v = 300000
+        s = d["subject"]
+        v += {"C3": 20000, "C5": -25000}.get(s["condition"], 0)
+        v += 15000 if s["characteristics"].get("bsmt_finished_sf") else 0
+        ids = {c["comp_id"] for c in d["candidates"]}
+        v += -12000 if "c2" not in ids else 0               # without the highest comp
+        v += 9000 if "c0" not in ids else 0                 # without the lowest comp
+        h = store.get_human_rating("c1")
+        if h:
+            v += -8000 if h["rating"]["condition_rating"] == "C3" else 6000
+        store.save_run({"x": 1})                            # never reaches the store
+        return {"premise": "as_is", "market_as_is": {"point": v}}
+
+    class St:
+        def get_human_rating(self, cid): return None
+        def save_run(self, r): raise AssertionError("wrote to the store")
+    w = what_ifs(deal, out, St(), run=fake_run)
+    assert w["base"] == 300000
+    low = [x["text"] for x in w["lower"]]
+    high = [x["text"] for x in w["higher"]]
+    assert low[0].startswith("If the house is in need of major work") and "$275k" in low[0]
+    assert any(t.startswith("Without 102 Test St, the highest comp") for t in low)
+    assert any("101 Test St, whose condition is guessed, was one step better" in t for t in low)
+    assert any("really is finished (about 900 sq ft" in t and "$315k" in t for t in high)
+    assert [abs(x["delta"]) for x in w["lower"]] == sorted((abs(x["delta"]) for x in w["lower"]),
+                                                          reverse=True)
+    assert all(x["delta"] < 0 for x in w["lower"]) and all(x["delta"] > 0 for x in w["higher"])
+    assert len(w["lower"]) <= 4 and len(w["higher"]) <= 4
+
+
+def test_report_shows_what_would_move_it():
+    from comping.web.report import render_report
+    payload, deal = _report_inputs()
+    payload["position"] = {"lower": [{"text": "Without 101 Test St, the highest comp: about $210k."}],
+                           "higher": []}
+    page = render_report(payload, deal)
+    assert "What would move it" in page and "What would put it lower" in page
+    assert "What would put it higher" not in page and "about $210k" in page

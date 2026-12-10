@@ -324,6 +324,7 @@ class App:
         self.token = secrets.token_urlsafe(24)
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._pos_busy: set = set()
         self._load_key()
 
     # ---- photo rating key (kept in a private file on this computer only)
@@ -450,7 +451,7 @@ class App:
         rows.sort(key=lambda r: -r["updated"])
         return rows
 
-    def get_deal(self, slug: str) -> dict:
+    def get_deal(self, slug: str, *, background: bool = True) -> dict:
         d = self.deal_dir(slug)
         if not d.is_dir():
             raise BadRequest("unknown deal")
@@ -466,6 +467,13 @@ class App:
         subj = deal.get("subject") or {}
         out = (run or {}).get("output") if run else None
         has_capture = (d / "capture.json").exists()
+        rid = (run or {}).get("run_id")
+        pos = self._position(d, rid)
+        pending = False
+        if (background and pos is None and out and run_point(out)
+                and not (job and job.state == "running")):
+            pending = True
+            threading.Thread(target=self._make_position, args=(d, rid), daemon=True).start()
         needs = build_needs(out, deal, ratings, has_capture=has_capture,
                             premise=meta["premise"])
         ctx = plain_context(out) if out else {}
@@ -488,6 +496,7 @@ class App:
             "run": (run or {}).get("output") if run else None,
             "plain": plain_run((run or {}).get("output") or {}) if run else None,
             "ratings": ratings,
+            "position": pos, "position_pending": pending,
             "run_meta": self._run_summary(run),
             "job": job.to_dict() if job else None,
         }
@@ -495,8 +504,13 @@ class App:
     def report(self, slug: str) -> str:
         """The printable comp report for the deal's latest run."""
         from comping.web.report import render_report
-        payload = self.get_deal(slug)
-        deal = self._read_json(self.deal_dir(slug) / "deal.json") or {}
+        payload = self.get_deal(slug, background=False)
+        d = self.deal_dir(slug)
+        rid = (payload.get("run") or {}).get("run_id")
+        if payload.get("position") is None and rid:
+            self._make_position(d, rid)
+            payload["position"] = self._position(d, rid)
+        deal = self._read_json(d / "deal.json") or {}
         return render_report(payload, deal)
 
     @staticmethod
@@ -775,7 +789,44 @@ class App:
             self._remember_run(d, job.run_id)
         job.finished = time.time()
         if finished_ok:
+            if job.run_id:            # under a second; ready when the page shows "done"
+                self._make_position(d, job.run_id)
             job.state = "done"
+
+    # ---- where in the range (comping.compute.position), cached per run
+
+    def _position(self, d: Path, run_id: Optional[str]) -> Optional[dict]:
+        p = self._read_json(d / "position.json") if run_id else None
+        return p if isinstance(p, dict) and p.get("run_id") == run_id else None
+
+    def _make_position(self, d: Path, run_id: str) -> None:
+        """One-fact re-runs from the saved deal (well under a second each);
+        run after the value is up, never before it. Nothing is written to
+        the store; the result is cached next to the deal."""
+        with self._lock:
+            if str(d) in self._pos_busy:
+                return
+            self._pos_busy.add(str(d))
+        try:
+            from comping.compute.position import position
+            store = self._store()
+            try:
+                run = store.get_run(run_id)
+                out = (run or {}).get("output")
+                deal = self._read_json(d / "deal.json") or {}
+                if out:
+                    p = position(deal, out, store)
+                    p["run_id"] = run_id
+                    tmp = d / "position.json.tmp"
+                    tmp.write_text(json.dumps(p, indent=1, default=str), encoding="utf-8")
+                    tmp.replace(d / "position.json")      # readers never see half a file
+            finally:
+                store.close()
+        except Exception:          # the section is extra; the value stands without it
+            pass
+        finally:
+            with self._lock:
+                self._pos_busy.discard(str(d))
 
     def _remember_run(self, d: Path, run_id: str) -> None:
         meta = self._meta(d)

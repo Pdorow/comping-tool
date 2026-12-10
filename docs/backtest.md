@@ -88,6 +88,41 @@ below the 80% aim on fresh houses.
 5. **Fixers** should come from a distressed or off-market list if fixer
    accuracy matters; listed sales rarely include them.
 
+## Where in the range (lean and what would move it)
+
+Paul asked whether the tool can say if a sale is likelier at the low or high
+end of the range. Signed signals the value does not already use were tested
+on the 38 valid houses (19 fresh; all have now been seen):
+
+| Signal (fires when at least 5% / 3% away) | Right side, all 38 | Right side, fresh 19 |
+|---|---|---|
+| Same-kind price per sq ft points higher or lower | 11 of 15 | 9 of 11 |
+| Best-supported comps (photo-rated, near, recent) vs the value | 8 of 15 | 3 of 5 |
+| Two closest sales vs the value | 8 of 18 | 5 of 9 |
+| Finished basement the records disagree on (points higher) | 1 of 2 | 1 of 1 |
+| PropStream's estimate | not testable (hidden in the back-test) | |
+
+Combined lean calls: "toward the high end" was right 8 of 12 times (5 of 5
+fresh) and "toward the low end" 5 of 13 (2 of 5 fresh). But the tool came in
+below the sold price on 24 of 38 houses (14 of 19 fresh), so a "high" call is
+right about as often as a guess that always says high: the price-per-sq-ft
+"higher" signal (7 of 8) has a 14% chance of doing that well by luck. No
+signal beats that base rate, and the "low" calls do worse than a coin flip.
+So **no lean is shown** (`LEAN_KEYS` is empty); the signals are recorded with
+each run for a later look. The steady low lean (-3.5% median) is itself a
+finding worth a separate fix.
+
+What is shown instead is **What would move it**: up to four lines on each
+side, each an actual one-fact re-run of the valuation from the saved deal
+(stored ratings only, nothing written): this house one condition step better
+or worse when its condition is a guess (as-is), the finish level one step up
+or down (after repairs), the guessed comps one step better or worse
+together, the finished basement at the disputed figure, and the value
+without the highest or lowest comp when one comp carries a lot or the comps
+disagree. A re-run that moves against the change (a reserve comp stepping
+in) is left out. The sold price fell between the lowest and highest of these
+lines on 15 of 38 houses: they show what each doubt is worth, not a range.
+
 ## All valid houses (settled code)
 
 | Round | House | Sold | Tool | Miss | Label (points) | In range |

@@ -127,6 +127,21 @@ def _garage(c: dict, x: Optional[dict] = None) -> str:
     return f"{int(n)}-car" + (f" {str(t).replace('_', ' ')}" if t else "") + tail
 
 
+def _moves(pos: Optional[dict]) -> str:
+    """What would move the value: one-fact re-runs (comping.compute.position)."""
+    if not pos or not (pos.get("lower") or pos.get("higher")):
+        return ""
+    def block(title: str, xs: list) -> str:
+        if not xs:
+            return ""
+        items = "".join(f"<li>{_e(x['text'])}</li>" for x in xs)
+        return f"<h3>{_e(title)}</h3><ul>{items}</ul>"
+    return ('<section class="moves"><h2>What would move it</h2>'
+            "<p>Each line is the tool re-run with one fact changed.</p>"
+            + block("What would put it lower", pos.get("lower") or [])
+            + block("What would put it higher", pos.get("higher") or []) + "</section>")
+
+
 def _street(a: Any) -> str:
     return str(a or "").split(",")[0]
 
@@ -299,6 +314,7 @@ def render_report(payload: dict, deal: dict, *, today: Optional[date] = None) ->
 <strong>{_k(b.get('high'))}</strong></p></div>
 <div class="conf"><p><strong>{_e(conf)} confidence</strong>, from {b.get('n_comps')} comps</p>
 <p>{_e(why)}</p>{prov}<div class="side">{side}</div></div></section>""")
+        parts.append(_moves(payload.get("position")))
     else:
         reasons = "".join(f"<li>{_e(for_paper(plain(r, ctx)))}</li>"
                           for r in out.get("escalation_reasons") or [])

@@ -155,6 +155,7 @@ class Comp(_Base):
     fractional_interest: bool = False
     remarks: Optional[str] = None
     remarks_date: Optional[str] = None         # listing date of the remarks (do they speak for this sale?)
+    listed: Optional[bool] = None              # True: a listed (MLS) sale; False: deed-only transfer; None: unknown
     condition_note: Optional[str] = None       # plain words: where the condition came from, when adjusted
     photo_paths: list = field(default_factory=list)
     unresolved_issue: Optional[str] = None     # triggers x0.5 weight (KB 10.2)

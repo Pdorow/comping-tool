@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import statistics
 from pathlib import Path
 
@@ -82,3 +83,28 @@ def listed_sale(folder: Path) -> bool | None:
     if md is None or sold is None:
         return False
     return abs((md - sold).days) <= 60
+
+
+_COMP_ONLY = re.compile(r"\b(1|one)[- ]?party\b|for comp(arable)?s? purposes|comp purposes only|"
+                        r"entered for comp", re.I)
+_MULTI = re.compile(r"\bduplex\b|\btwo[- ]family\b|\b(two|2) (spacious |separate )?units\b|"
+                    r"\bupper (and|&) lower units?\b|\bup ?/ ?down\b", re.I)
+
+
+def market_answer(folder: Path) -> tuple[bool, str | None]:
+    """(is a fair test, reason when not). Not a market answer: a deed-only
+    transfer; a listing entered only for comps (one-party, never offered);
+    a duplex or two-family the records call single-family."""
+    from comping.propstream import mapper
+    folder = Path(folder)
+    if listed_sale(folder) is False:
+        return False, "deed-only transfer: not a market answer"
+    cap, ans = folder / "capture.json", json.loads((folder / "answer.json").read_text())
+    det = (mapper._details(json.loads(cap.read_text())).get(str(ans.get("property_id"))) or {}
+           ) if cap.exists() else {}
+    text = det.get("details") or ""
+    if _COMP_ONLY.search(text):
+        return False, "listing entered for comps only (never offered on the market)"
+    if _MULTI.search(text):
+        return False, "a duplex or two-family house, not single-family"
+    return True, None

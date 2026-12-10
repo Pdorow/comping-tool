@@ -297,6 +297,52 @@ def _line_view(line: str, L: dict) -> dict:
             "check_method": chk.get("method"), "check_note": L.get("check_note")}
 
 
+BATH_MAX_SHARE = 0.08     # one full bath is never worth more than 8% of the price level
+HALF_BATH_MAX = 0.5       # a half bath is never worth more than half a full bath
+
+
+def _guard_baths(rates: list, flines: dict, pl: dict, info: dict) -> None:
+    """Bath rates from the log-price model can absorb size and quality (seen:
+    $94k a full bath, a half bath worth more than a full one). In place:
+    a fitted rate that fails its own grouped-data check takes the check value
+    (when smaller and positive); a full bath is capped at BATH_MAX_SHARE of the
+    price level; a half bath at HALF_BATH_MAX of the full bath. Each change is
+    written into the rate's basis and info["lines"]."""
+    import dataclasses
+    level = (pl or {}).get("price_level")
+    idx = {r.line: i for i, r in enumerate(rates)}
+
+    def put(line, value, why):
+        i = idx[line]
+        r = rates[i]
+        rates[i] = dataclasses.replace(r, value=float(value),
+                                       basis=f"{r.basis or ''}; {why}".lstrip("; "))
+        v = info["lines"].setdefault(line, {})
+        v["guard"] = why
+        v["value_before_guard"] = r.value
+
+    for line in ("bath_full", "bath_half"):
+        if line not in idx or rates[idx[line]].source != "derived":
+            continue
+        L = flines.get(line) or {}
+        chk = (L.get("check") or {}).get("value_usd")
+        r = rates[idx[line]]
+        if L.get("weak_support") and chk and 0 < chk < r.value:
+            put(line, chk, f"fails its grouped-data check: the check value "
+                           f"{_fmt_usd(chk)} is used instead of {_fmt_usd(r.value)}")
+    if "bath_full" in idx and level:
+        cap = BATH_MAX_SHARE * float(level)
+        if rates[idx["bath_full"]].value > cap:
+            put("bath_full", cap, f"capped at {BATH_MAX_SHARE:.0%} of the price level "
+                                  f"({_fmt_usd(cap)}): a bath cannot carry more of the value")
+    if "bath_half" in idx:
+        full = rates[idx["bath_full"]].value if "bath_full" in idx else (
+            BATH_MAX_SHARE * float(level) if level else None)
+        if full and rates[idx["bath_half"]].value > HALF_BATH_MAX * full:
+            put("bath_half", HALF_BATH_MAX * full,
+                f"capped at half a full bath ({_fmt_usd(HALF_BATH_MAX * full)})")
+
+
 def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
                      area_sales: Optional[list[dict]] = None,
                      trend: Optional[dict] = None,
@@ -398,6 +444,8 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
             view["source"] = "missing"
             view["why_not_derived"] = why_not(L)
         info["lines"][line] = view
+
+    _guard_baths(rates, flines, pl, info)
 
     for line in DERIVED_ONLY_LINES:
         L = flines.get(line)

@@ -13,6 +13,7 @@ No owner or seller names are read or written.
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -33,6 +34,7 @@ def load_plan(path: Path) -> dict:
     for a in data.get("areas") or []:
         a["towns"] = [str(t).lower() for t in a.get("towns") or []]
         a["exclude"] = [str(t).lower() for t in data.get("exclude") or []]
+        a.setdefault("listed_only", bool(data.get("listed_only")))
     return data
 
 
@@ -58,6 +60,8 @@ def why_not(r: dict, area: dict, lo: date, hi: date) -> Optional[str]:
     st = _street(r).lower()
     if not st:
         return "no street address"
+    if re.search(r"#|\b(unit|apt|ste)\b", st):
+        return "unit number (a condo or twin unit, not a single-family house)"
     if any(st.startswith(t) for t in TUNED):
         return "used for tuning"
     if any(st.startswith(str(t).lower()) for t in area.get("exclude") or ()):
@@ -74,6 +78,9 @@ def why_not(r: dict, area: dict, lo: date, hi: date) -> Optional[str]:
         return "price outside the band"
     if mapper.is_same_kind(r, None, "house") is False:
         return "not single-family"
+    if area.get("listed_only") and mapper.listing_status(r, None, c.closing_date,
+                                                        float(c.sale_price))[0] is not True:
+        return "not a listed sale (deed-only transfer)"
     if c.sale_type != "arms_length":
         return f"not arm's length ({c.sale_type})"
     if c.multi_parcel:
@@ -111,7 +118,16 @@ def pick(rows: list[dict], area: dict, n: int, lo: date, hi: date,
               for i, (d, pid, r, c) in enumerate(ok)]
     if not ok:
         return None, listed
-    d, pid, r, c = ok[min(n, len(ok)) - 1]
+    if area.get("pick") == "fixer":
+        # the likeliest fixer: the qualifying sale with the lowest price per
+        # sq ft (newest first on ties); its own listing words decide later
+        # whether it counts as a fixer
+        def ppsf(t):
+            g = t[3].characteristics.gla_sf
+            return float(t[3].sale_price) / g if g else float("inf")
+        d, pid, r, c = min(ok, key=lambda t: (ppsf(t), -t[0].toordinal(), t[1]))
+    else:
+        d, pid, r, c = ok[min(n, len(ok)) - 1]
     return {"property_id": pid, "address": f"{_street(r)}, {_city(r)}, WI",
             "sold": d.isoformat(), "price": float(c.sale_price),
             "effective_date": (d - timedelta(days=30)).isoformat()}, listed

@@ -516,6 +516,14 @@ def value_premise(premise: str, subject: Subject, comps: list[Comp], eff: date,
     from comping.pipeline.rank import neighborhood_parts
     for c in eligible:
         c.neighborhood = neighborhood_parts(c, subject, premise)
+    from comping.pipeline.rank import local_first
+    eligible, far, lnote = local_first(eligible, subject, MIN_COMPS)
+    if lnote:
+        res["notes"].append(lnote)
+        for c in far:
+            status[c.comp_id] = {"status": "support_only",
+                                 "reason": "outside the subject's town and plat while enough "
+                                           "local comps exist"}
     ranked = rank(eligible, subject, premise, eff, unadj)
     res["scores"] = {c.comp_id: s for c, s in ranked}
     res["score_parts"] = {c.comp_id: score_comp(c, subject, premise, eff, unadj)[1]

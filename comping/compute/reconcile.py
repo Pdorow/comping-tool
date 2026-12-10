@@ -97,6 +97,10 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
         if sty is not None and "typical" in (gl_note := str(getattr(sty, "note", "") or "")):
             w *= 0.9
             why.append("x0.9 " + gl_note.split(":")[0] + "; typical difference applied")
+        if getattr(c, "listed", None) is False:
+            w *= DEED_ONLY_WEIGHT
+            why.append(f"x{DEED_ONLY_WEIGHT:g} deed-only transfer (no listing): price not "
+                       "tested on the market")
         if c.same_subdivision:
             w *= 1.25
             why.append("x1.25 same subdivision")
@@ -110,7 +114,40 @@ def weights(rows: list[GridRow], comps: list[Comp]) -> tuple[dict, dict]:
         raw[r.comp_id] = w
         reasons[r.comp_id] = "; ".join(why)
     total = sum(raw.values())
-    return {k: v / total for k, v in raw.items()}, reasons
+    w = {k: v / total for k, v in raw.items()}
+    if MAX_SHARE and len(w) >= 3:
+        w2 = cap_shares(w, MAX_SHARE)
+        for k in w:
+            if w2[k] < w[k] - 1e-9:
+                reasons[k] += f"; share capped at {MAX_SHARE:.0%} (no one comp carries the value)"
+        w = w2
+    return w, reasons
+
+
+DEED_ONLY_WEIGHT = 0.6
+MAX_SHARE: Optional[float] = None   # cap on one comp's share with 3+ comps (None: off)
+
+
+def cap_shares(w: dict, cap: float) -> dict:
+    """Weights with no share above ``cap``: the excess goes to the others in
+    proportion to their weights (repeated until none is over). Sums to 1."""
+    w = dict(w)
+    if cap * len(w) < 1.0:
+        return w
+    for _ in range(len(w)):
+        over = {k for k, v in w.items() if v > cap + 1e-12}
+        if not over:
+            break
+        excess = sum(w[k] - cap for k in over)
+        rest = {k: v for k, v in w.items() if k not in over and v < cap}
+        tot = sum(rest.values())
+        for k in over:
+            w[k] = cap
+        if tot <= 0:
+            break
+        for k, v in rest.items():
+            w[k] = v + excess * v / tot
+    return w
 
 
 def reconcile(rows: list[GridRow], comps: list[Comp], *,

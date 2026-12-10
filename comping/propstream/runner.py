@@ -653,10 +653,11 @@ class Runner:
 def match_suggestion(address: str, texts: list) -> Optional[int]:
     """Index of the suggestion that is this address: same house number and
     street name. None when nothing matches."""
-    m = re.match(r"\s*(\d+)\s+(.+?)(?:,|$)", address or "")
+    # house numbers may carry a grid letter (rural Wisconsin: "W4748", "N7650")
+    m = re.match(r"\s*([NSEW]?\d+)\s+(.+?)(?:,|$)", address or "", re.I)
     if not m:
         return None
-    number, street = m.group(1), m.group(2).lower().split()
+    number, street = m.group(1).lower(), m.group(2).lower().split()
     name = street[0] if street else ""
     for i, t in enumerate(texts):
         tl = (t or "").lower()

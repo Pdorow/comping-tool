@@ -330,3 +330,10 @@ def test_pick_by_text_fixer_and_screen():
     assert len(log) <= bp.MAX_OPEN
     got, _ = bp.pick_by_text(rows, 7, None, lambda r: None)       # nothing can be opened
     assert got is None
+
+
+def test_match_suggestion_grid_letter_house_numbers():
+    from comping.propstream.runner import match_suggestion
+    assert match_suggestion("W4748 Overlook Dr, Elkhorn, WI", ["W4748 Overlook Dr, Elkhorn, WI 53121"]) == 0
+    assert match_suggestion("4748 Overlook Dr, Elkhorn, WI", ["W4748 Overlook Dr, Elkhorn, WI 53121"]) is None
+    assert match_suggestion("415 Sunny Hill Dr, Elkhorn", ["415 Sunny Hill Dr, Elkhorn, WI"]) == 0

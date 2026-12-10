@@ -931,8 +931,23 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
         todo = [(lo, hi, True) for lo, hi in area_windows(eff, months)]
         while todo:
             lo, hi, may_split = todo.pop(0)
-            rows = run.apply_filters(filter_values(lo, hi, wide_band, miles),
-                                     f"area {miles:g} mi {lo}..{hi}")
+            try:
+                rows = run.apply_filters(filter_values(lo, hi, wide_band, miles),
+                                         f"area {miles:g} mi {lo}..{hi}")
+            except SecurityStop:
+                raise
+            except CaptureError as e:
+                if not area_seen:
+                    raise
+                # one area window that never answers (a stall, not a sign-out):
+                # keep the sales already seen rather than lose the house
+                run.log(f"area pull: {miles:g} mi, {lo} to {hi}: no answer ({e}); "
+                        "window skipped, keeping the sales already seen")
+                try:
+                    run.page.keyboard.press("Escape")
+                except Exception:
+                    pass
+                continue
             for r in sold_sales(rows, sid):
                 area_seen[(mapper._pid(r, None), str(mapper._row_date(r)))] = 1
             capped = len(rows) >= ROW_CAP

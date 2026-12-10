@@ -1,0 +1,169 @@
+# Back-test FRESH round 2 (round 5): 10 houses the tool has never seen.
+# Written 2026-12-10 and committed with the code freeze (tag backtest-freeze-2),
+# before any pick was made or any value seen.
+#
+# Filters (same as round 4): sold 2 to 8 months before the pick date; an
+# ordinary arm's-length single-family sale; LISTED (MLS) sales only; price band;
+# the area's towns; living area 600-4000 sq ft; no unit numbers.
+# Weighting (Paul, 2026-12-10): 3 Milwaukee area (city plus Wauwatosa or West
+# Allis), 3 Madison area, 2 Elkhorn area, 1 Waukesha, 1 Sheboygan.
+#
+# Qualifying sales are put in date order, newest first (ties by property id).
+# - Ordinary pick: the 7th qualifying sale (the last when fewer).
+# - Fixer/dated pick (2 of 3 in Milwaukee and Madison): read the listings of
+#   the qualifying sales in that date order, up to 40 listings: the first
+#   whose own listing (for this sale) has STRONG distress wording (TLC, needs
+#   work, fixer, handyman, investor special, rehab, major repairs ...); if
+#   none, the first with DATED wording and no finish praise ("unlock the
+#   potential", "add your own style/updates", "bring your vision", "investor",
+#   "hardwood beneath the carpet", "original kitchen", "dated", "as-is" ...);
+#   if none, the ordinary pick. At most 44 listings opened per fixer pick.
+# Screen (each candidate's listing words, read by opening its photo viewer):
+# a duplex / two-unit house, a one-party or "for comp purposes only" listing,
+# or a listing that cannot be opened is passed over. A house already picked
+# earlier in this round is passed over too.
+#
+# Seeds: from saved single-family properties (backtest capture details) in the
+# area's municipalities (parcel record), the address farthest from every
+# house already used and every earlier seed, then from seeds already chosen
+# (ties by address). Sparse areas widen 1 -> 2 -> 3 miles until 14 qualify.
+# Excluded: every house picked in all earlier rounds (pilot, tuning, fresh 1).
+pick_date: 2026-12-10
+months_min: 2
+months_max: 8
+nth: 7
+miles: 1.0
+miles_ladder:
+- 1.0
+- 2.0
+- 3.0
+min_qualifying: 14
+sqft:
+- 600
+- 4000
+listed_only: true
+screen_text: true
+exclude:
+- 1019 glenview ave
+- 1032 stonehaven dr
+- 1074 mobile st
+- 1218 georgia ave
+- '129 s curtis st #1121'
+- 132 s 2nd st
+- 1470 s 92nd st
+- 149 w wabash ave
+- 1520 carmen ave
+- 1523 murray ave
+- 1913 windom way
+- 2126 e mifflin st
+- 2201 s 74th st
+- 28 spencer st
+- 2824 s 8th st
+- 2910 w mitchell st
+- 3420 s 12th st
+- 3902 paus st
+- 431 dunbar ave
+- 4810 ilene ln
+- '620 s 61st st #622'
+- 638 n hine ave
+- 649 gerard st
+- 7000 w stevenson st
+- 735 s 2nd st
+- '955 liberty blvd #104'
+- 15 s hancock st
+- 2400 s 100th st
+- 640 s 104th st
+- 308 king william ct s
+- 1139 dogwood ln
+- 433 w rockwell st
+- 1118 cottonwood st
+- 703 saint clair ave
+- 1817 wilson ave
+- 3582 ridgeway ave
+areas:
+- name: Milwaukee ordinary
+  seed: 9034 W Mount Vernon Ave, Milwaukee, WI
+  towns: &id001
+  - milwaukee
+  - west allis
+  - wauwatosa
+  price:
+  - 100000
+  - 500000
+- name: Milwaukee fixer 1
+  seed: 170 S 63rd St, Milwaukee, WI
+  towns: *id001
+  price:
+  - 100000
+  - 500000
+  pick: fixer_dated
+- name: Milwaukee fixer 2 (Wauwatosa)
+  seed: 7939 Hillcrest Dr, Milwaukee, WI
+  towns: *id001
+  price:
+  - 100000
+  - 500000
+  pick: fixer_dated
+- name: Madison area ordinary
+  seed: 3138 Hermina St, Madison, WI
+  towns: &id002
+  - madison
+  - monona
+  - middleton
+  - fitchburg
+  - sun prairie
+  price:
+  - 200000
+  - 500000
+- name: Madison area fixer 1
+  seed: 1338 Forster Dr, Madison, WI
+  towns: *id002
+  price:
+  - 200000
+  - 500000
+  pick: fixer_dated
+- name: Madison area fixer 2
+  seed: 1505 Sheridan Dr, Madison, WI
+  towns: *id002
+  price:
+  - 200000
+  - 500000
+  pick: fixer_dated
+- name: Elkhorn area ordinary 1
+  seed: 1192 Center St, Lake Geneva, WI
+  towns: &id003
+  - elkhorn
+  - delavan
+  - lake geneva
+  - whitewater
+  - lyons
+  - sugar creek
+  - lafayette
+  - bloomfield
+  - geneva
+  - darien
+  price:
+  - 200000
+  - 500000
+- name: Elkhorn area ordinary 2
+  seed: 2518 Borg Rd, Delavan, WI
+  towns: *id003
+  price:
+  - 200000
+  - 500000
+- name: Waukesha ordinary
+  seed: 360 Richard St, Waukesha, WI
+  towns:
+  - waukesha
+  price:
+  - 200000
+  - 500000
+- name: Sheboygan area ordinary
+  seed: 2419 N 9th St, Sheboygan, WI
+  towns:
+  - sheboygan
+  - sheboygan falls
+  - kohler
+  price:
+  - 200000
+  - 500000

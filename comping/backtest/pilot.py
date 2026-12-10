@@ -135,6 +135,8 @@ def pick(rows: list[dict], area: dict, n: int, lo: date, hi: date,
 
 TEXT_PAGES = 10          # candidate listings opened per pick, in each pass (round 4)
 MAX_OPEN = 14            # listings opened per pick in all (fixer pass plus its fallback)
+FIXER_PAGES = 40         # round 5: fixer/dated search reads up to 40 listings in the window
+FIXER_MAX_OPEN = 44      # ... plus a few for the ordinary fallback
 
 
 def open_order(listed: list[dict], n: int, mode: Optional[str]) -> list[dict]:
@@ -143,6 +145,8 @@ def open_order(listed: list[dict], n: int, mode: Optional[str]) -> list[dict]:
     order from the newest. At most TEXT_PAGES either way."""
     if mode == "fixer_words":
         return listed[:TEXT_PAGES]
+    if mode == "fixer_dated":
+        return listed[:FIXER_PAGES]
     k = min(n, len(listed)) - 1
     return (listed[k:] + listed[:k][::-1])[:TEXT_PAGES]
 
@@ -151,15 +155,17 @@ def text_verdict(det: Optional[dict], sold: str) -> dict:
     """What the listing words say about one candidate: {"opened", "bad"
     (reason it is no single-family market sale, or None), "fixer" (strong
     distress phrases in the listing for this sale)}."""
-    from comping.condition_fallback import listing_speaks_for_sale, strong_distress
+    from comping.condition_fallback import dated_words, listing_speaks_for_sale, strong_distress
     if not det:
-        return {"opened": False, "bad": "listing could not be opened (no photos)", "fixer": []}
+        return {"opened": False, "bad": "listing could not be opened (no photos)", "fixer": [],
+                "dated": []}
     sd = date.fromisoformat(sold)
     bad = mapper.not_market_sale(det, sd)
     text = scrub_prices(det.get("details")) or ""
-    words = (strong_distress(text)
-             if listing_speaks_for_sale(mapper.to_date(det.get("mlsListingDate")), sd) else [])
-    return {"opened": True, "bad": bad, "fixer": words}
+    speaks = listing_speaks_for_sale(mapper.to_date(det.get("mlsListingDate")), sd)
+    words = strong_distress(text) if speaks else []
+    dated = dated_words(text) if speaks and not words else []
+    return {"opened": True, "bad": bad, "fixer": words, "dated": dated}
 
 
 def pick_by_text(listed: list[dict], n: int, mode: Optional[str],
@@ -188,10 +194,28 @@ def pick_by_text(listed: list[dict], n: int, mode: Optional[str],
                 return dict(row, how="fixer by listing words: " + ", ".join(
                     f'"{w}"' for w in v["fixer"][:3])), log
         fallback = "no strong distress wording in the first listings: ordinary pick"
+    elif mode == "fixer_dated":
+        # round 5: the whole window in date order, up to FIXER_PAGES listings:
+        # the first with strong distress wording; else the first with dated
+        # wording (no finish praise); else the ordinary Nth pick
+        first_dated = None
+        for row in open_order(listed, n, mode):
+            v = look(row)
+            if v["opened"] and not v["bad"] and v["fixer"]:
+                return dict(row, how="fixer by listing words: " + ", ".join(
+                    f'"{w}"' for w in v["fixer"][:3])), log
+            if v["opened"] and not v["bad"] and v.get("dated") and first_dated is None:
+                first_dated = (row, v)
+        if first_dated:
+            row, v = first_dated
+            return dict(row, how="dated by listing words: " + ", ".join(
+                f'"{w}"' for w in v["dated"][:3])), log
+        fallback = (f"no fixer or dated wording in {len(seen)} listings read: ordinary pick")
     else:
         fallback = None
     for row in open_order(listed, n, None):
-        if row["property_id"] not in seen and len(seen) >= MAX_OPEN:
+        if row["property_id"] not in seen and len(seen) >= (
+                FIXER_MAX_OPEN if mode == "fixer_dated" else MAX_OPEN):
             break                       # page cap for the area reached
         v = look(row)
         if v["opened"] and not v["bad"]:
@@ -227,10 +251,17 @@ def rate_subject(deal: dict, folder: Path, store, rater: Optional[Callable] = No
     if not paths:
         return {"condition": None, "status": "no qualifying photo set"}
     stored = store.get_rating("subject", key)
-    if stored:
+    from comping.condition_fallback import dated_words
+    redo = (stored and "dated_level" not in stored["rating"]
+            and dated_words(scrub_prices(deal.get("_subject_remarks"))))
+    if stored and redo and rater is None:
+        from comping.pipeline.run import _has_api_key
+        redo = _has_api_key()
+    if stored and not redo:
         r = stored["rating"]
         return {"condition": r.get("condition_rating"), "status": "saved rating",
-                "confidence": r.get("condition_confidence")}
+                "confidence": r.get("condition_confidence"), "dated": r.get("dated_level"),
+                "basement": (r.get("basement") or {}).get("status")}
     if rater is None:
         from comping.pipeline.run import _has_api_key
         if not _has_api_key():
@@ -239,8 +270,11 @@ def rate_subject(deal: dict, folder: Path, store, rater: Optional[Callable] = No
         rater = rate_listing
     rating = validate_rating(rater(paths, scrub_prices(deal.get("_subject_remarks"))))
     store.save_rating("subject", key, rating, rating_status="auto")
-    return {"condition": rating.get("condition_rating"), "status": "rated now",
-            "confidence": rating.get("condition_confidence"), "n_photos": len(paths)}
+    return {"condition": rating.get("condition_rating"),
+            "status": "re-rated (finish datedness)" if stored else "rated now",
+            "confidence": rating.get("condition_confidence"), "n_photos": len(paths),
+            "dated": rating.get("dated_level"),
+            "basement": (rating.get("basement") or {}).get("status")}
 
 
 def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
@@ -256,12 +290,17 @@ def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
         return cond
     cond = dict(cond)
     if cond.get("condition"):
-        new, note = listing_check(cond["condition"], cond.get("confidence"), text)
-        if note and new != cond["condition"]:
+        new, note = listing_check(cond["condition"], cond.get("confidence"), text,
+                                  dated=cond.get("dated"))
+        if note and new != cond["condition"] and note.startswith("dated:"):
+            # words and photos agree the house is dated: no conflict
+            cond.update(condition=new, note=note, photo_condition=cond["condition"],
+                        dated_step=True)
+        elif note and new != cond["condition"]:
             cond.update(condition=new, note=note, photo_condition=cond["condition"],
                         words_override=True)
         elif note:
-            cond.update(note=note)
+            cond.update(note=note, soft_flag=note.startswith("flag only"))
         return cond
     yb = (subj.get("characteristics") or {}).get("year_built")
     r = rate_condition(text, listing_date=ld, sale_date=ans["sold"], year_built=yb)
@@ -309,6 +348,8 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
         s.setdefault("characteristics", {}).update(override)
     if cond.get("words_override"):
         prepared["subject_condition_conflict"] = cond.get("note")
+    if cond.get("soft_flag"):
+        prepared["subject_condition_soft_flag"] = cond.get("note")
     if cond.get("condition"):
         s["condition"] = cond["condition"]
         s["condition_confidence"] = cond.get("confidence") or "photos"
@@ -324,6 +365,7 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
            "minutes_run": round((time.time() - t0) / 60, 1)}
     if b:
         miss = (b["point"] - ans["price"]) / ans["price"]
+        res.update(label=b.get("label"), evidence=b.get("evidence"))
         res.update(point=b["point"], low=b["low"], high=b["high"], grade=b["grade"],
                    miss_pct=round(miss * 100, 1),
                    inside_range=bool(b["low"] <= ans["price"] <= b["high"]),

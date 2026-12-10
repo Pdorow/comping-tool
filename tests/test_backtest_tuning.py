@@ -175,7 +175,10 @@ def test_strict_words_keeps_soft_phrases_from_overriding_praise():
     new, note = cf.listing_check("C4", "photos", praise)
     assert new == "C4" and note.startswith("flag only")             # round 4: on
     assert cf.listing_check("C4", "photos", strong)[0] == "C5"
-    assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.")[0] == "C5"
+    # round 5: soft words with no praise still need the photos to agree
+    assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.")[0] == "C4"
+    assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.",
+                            dated="fully_dated")[0] == "C4"     # DATED_STEP off
     with dials.dial_off("strict_words"):
         assert cf.listing_check("C4", "photos", praise)[0] == "C5"  # the round-3 rule
     assert cf.STRICT_WORDS is True
@@ -337,3 +340,157 @@ def test_match_suggestion_grid_letter_house_numbers():
     assert match_suggestion("W4748 Overlook Dr, Elkhorn, WI", ["W4748 Overlook Dr, Elkhorn, WI 53121"]) == 0
     assert match_suggestion("4748 Overlook Dr, Elkhorn, WI", ["W4748 Overlook Dr, Elkhorn, WI 53121"]) is None
     assert match_suggestion("415 Sunny Hill Dr, Elkhorn", ["415 Sunny Hill Dr, Elkhorn, WI"]) == 0
+
+
+# ------------------------------------------------------------------ round 5
+
+def test_basement_conflict_uses_mls_total_when_listing_mentions_a_basement():
+    from comping.propstream import mapper
+    ch = _ch(gla_sf=866, gla_basis="above_grade", total_finished_sf=1732)
+    rec = {"found": True, "gla_sf": 866, "bsmt_finished_sf": 0}
+    m, src = mapper.merge_facts(ch, None, {"details": "Finished lower level with rec room."}, rec)
+    assert m.bsmt_finished_sf == 0 and mapper.BSMT_CONFLICT in src["bsmt_finished_sf"]
+    assert "866 sq ft over" in src["bsmt_finished_sf"]          # flagged, figure kept
+    m, src = mapper.merge_facts(ch, None, {"details": "Full basement for storage."}, rec)
+    assert mapper.BSMT_CONFLICT not in str(src.get("bsmt_finished_sf"))   # not finished wording
+    tight = _ch(gla_sf=866, gla_basis="above_grade", total_finished_sf=880)
+    m, src = mapper.merge_facts(tight, None, {"details": "Finished lower level."}, rec)
+    assert mapper.BSMT_CONFLICT not in str(src.get("bsmt_finished_sf"))   # within 3%
+
+
+def test_basement_conflict_caps_grade():
+    from comping.compute.honesty import honesty_caps
+    from comping.models import Comp
+    from comping.propstream import mapper
+    comps = [Comp(comp_id=k, characteristics=_ch(lot_acres=0.2, gla_sf=1500)) for k in "abc"]
+    cap, why, flags, _ = honesty_caps(_ch(lot_acres=0.2, gla_sf=1500), comps,
+                                      {"a": .34, "b": .33, "c": .33},
+                                      fact_sources={"bsmt_finished_sf": "MLS total ... ("
+                                                    + mapper.BSMT_CONFLICT + ")"})
+    assert cap == "C" and "finished basement" in why[0]
+
+
+def test_dated_wording_needs_fully_dated_photos_and_mechanicals_are_not_praise():
+    from comping.condition_fallback import dated_words, listing_check
+    t = ("Unlock the potential in this Cape Cod! Hardwood floors waiting beneath the carpet. "
+         "Many newer windows and a newer furnace. Add your own style and updates over time.")
+    assert dated_words(t)
+    new, note = listing_check("C4", "photos", t, dated="fully_dated")
+    assert new == "C4" and "flag only: dated" in note           # DATED_STEP off: a flag
+    import comping.condition_fallback as cf
+    cf.DATED_STEP = True
+    try:
+        new, note = listing_check("C4", "photos", t, dated="fully_dated")
+        assert new == "C5" and note.startswith("dated:")
+        assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.",
+                                dated="fully_dated")[0] == "C5"
+        assert listing_check("C4", "photos", "Bring your vision! Newer furnace and roof.",
+                             dated="fully_dated")[0] == "C5"     # mechanicals are no praise
+    finally:
+        cf.DATED_STEP = False
+    new, note = listing_check("C4", "photos", t, dated="partly_dated")
+    assert new == "C4" and note is None         # photos do not agree: no change
+    praised = t + " Updated kitchen with quartz counters."
+    assert listing_check("C4", "photos", praised, dated="fully_dated")[0] == "C4"
+    assert not dated_words(praised)
+    # soft words alone move nothing without the photos; with fully dated photos they do,
+    # and mechanicals (newer furnace, roof) are no praise that would block it
+    soft = "Bring your vision! Newer furnace and roof."
+    new, note = listing_check("C4", "photos", soft)
+    assert new == "C4" and note.startswith("flag only")
+
+
+
+def test_rater_v2_reads_finish_datedness():
+    from comping.vision.rater import PROMPT_VERSION, load_prompt, validate_rating
+    assert PROMPT_VERSION == "v2" and "dated_level" in load_prompt()
+    base = {"condition_rating": "C4", "finish_tier": "original", "quality_q": "Q4",
+            "coverage": {"kitchen": True, "baths_shown": 1, "living": True, "basement": False,
+                         "exterior": True},
+            "condition_confidence": "photos", "rationale": [], "data_checks": []}
+    r = validate_rating(dict(base, dated_level="fully_dated",
+                             finish_eras={"kitchen_era": "before_1990", "baths_era": "before_1990",
+                                          "flooring_era": "1990_2009"}))
+    assert r["dated_level"] == "fully_dated"
+    assert "dated_level" not in validate_rating(dict(base))      # a v1 rating still validates
+    with pytest.raises(ValueError):
+        validate_rating(dict(base, dated_level="ancient"))
+
+
+def test_needs_dated_read_only_for_dated_listings_with_v1_ratings():
+    from comping.models import Comp
+    from comping.pipeline.run import needs_dated_read
+    from datetime import date
+    c = Comp(comp_id="x", remarks="Unlock the potential! Bring your vision.",
+             remarks_date=date(2026, 5, 1), closing_date=date(2026, 6, 1))
+    v1 = {"rating": {"condition_rating": "C4"}, "rating_status": "auto"}
+    assert needs_dated_read(c, v1)
+    assert not needs_dated_read(c, {"rating": {"condition_rating": "C4", "dated_level": "current"},
+                                    "rating_status": "auto"})
+    assert not needs_dated_read(c, dict(v1, rating_status="human_reviewed"))
+    c.remarks = "Move-in ready ranch, updated kitchen."
+    assert not needs_dated_read(c, v1)
+
+
+def test_municipality_from_parcel_record_and_nearest_neighbours():
+    from comping.propstream import mapper
+    det = {"jurisdiction": "WEST ALLIS", "address": {"cityName": "Milwaukee"},
+           "latitude": 43.0, "longitude": -88.0}
+    assert mapper.municipality(det) == "West Allis"
+    assert mapper.municipality({"jurisdiction": "CITY OF MADISON"}) == "Madison"
+    assert mapper.municipality({"jurisdiction": "TOWN OF DELAVAN"}) == "Town of Delavan"
+    assert mapper.municipality({"address": {"cityName": "Elkhorn"}}) == "Elkhorn"
+    details = {str(i): dict(det, latitude=43.0 + i * 0.001) for i in range(3)}
+    find = mapper.town_finder(details)
+    assert find(None, {"cityName": "Milwaukee", "latitude": 43.0005, "longitude": -88.0}) == "West Allis"
+    assert find(None, {"cityName": "Milwaukee", "latitude": 43.2, "longitude": -88.0}) == "Milwaukee"
+
+
+def test_shrunk_trend_for_old_comps():
+    from comping.pipeline import rates_gate
+    from comping.pipeline.run import old_comp_rates
+    _, _, info = rates_gate.decide_time({}, [{"x": 1}], BT_EFF, 6.0, trend={
+        "n": 40, "rate_pct_per_month": 0.6, "t_stat": 1.5, "std_err": 0.4, "usable": True})
+    assert 0.3 < info["shrunk_rate_pct_per_month"] < 0.6
+    rt = RateTable(rates=[Rate(line="time", value=0.0, unit="pct_per_month", source="derived")])
+    new = old_comp_rates(rt, {"time": info, "time_series": None})
+    assert new.get("time").value == info["shrunk_rate_pct_per_month"]
+    assert old_comp_rates(RateTable(rates=[Rate(line="time", value=0.4, unit="pct_per_month",
+                                                source="derived")]), {"time": info,
+                                                                     "time_series": None}) is None
+
+
+def test_confidence_label_counts_doubt_not_range_width():
+    from comping.compute.confidence import evidence, label_of, range_floor
+    from comping.models import Comp, GridRow
+    used = [Comp(comp_id=k, characteristics=_ch(style="ranch"), distance_mi=0.4,
+                 rating_status="auto", condition_confidence="photos") for k in "abcde"]
+    rows = [GridRow(comp_id=k, sale_price=300000, adjusted=300000 + i * 3000, gross=15000,
+                    months=4) for i, k in enumerate("abcde")]
+    w = {k: 0.2 for k in "abcde"}
+    ev = evidence(used, rows, w, subject_style="ranch", subject_confidence="photos",
+                  point=306000)
+    assert ev["label"] == "High" and ev["doubt"] <= 4
+    ev2 = evidence(used[:3], rows[:3], {"a": .5, "b": .3, "c": .2}, subject_style="ranch",
+                   subject_confidence="inferred_weak", condition_conflict="photos said C4",
+                   default_lines=3, point=303000,
+                   sanity=[{"failed": True}])
+    assert ev2["label"] == "Low"
+    assert label_of(4) == "High" and label_of(5) == "Fair" and label_of(7) == "Low"
+    assert range_floor(0) < range_floor(6)
+
+
+def test_pick_by_text_fixer_dated_reads_the_whole_window():
+    rows = [{"rank": i + 1, "property_id": str(i), "address": f"{i} A St, X",
+             "sold": "2026-09-01", "price": 300000.0} for i in range(50)]
+    texts = {"20": "Unlock the potential! Original kitchen.", "35": "Handyman special, needs work."}
+    read = lambda r: {"details": texts.get(r["property_id"], "Nice house."),
+                      "mlsListingDate": 1785603600000}
+    got, log = bp.pick_by_text(rows, 7, "fixer_dated", read)
+    assert got["property_id"] == "35" and "fixer" in got["how"]
+    texts.pop("35")
+    got, log = bp.pick_by_text(rows, 7, "fixer_dated", read)
+    assert got["property_id"] == "20" and got["how"].startswith("dated")
+    got, log = bp.pick_by_text(rows, 7, "fixer_dated",
+                               lambda r: {"details": "Nice.", "mlsListingDate": 1785603600000})
+    assert got["property_id"] == "6" and "40 listings" in got["how"]

@@ -236,6 +236,11 @@ def not_market_sale(detail: Optional[dict], closing: Optional[date] = None) -> O
 
 
 SIZE_CONFLICT = 1.20    # assessor living area over the above-grade size by more than 20%
+# round 5: the listing says the lower level holds finished living space ("full
+# basement" alone is not enough: on the seen houses it was the unfinished kind)
+BSMT_WORDS = re.compile(FINISHED_LOWER.pattern + r"|\brec(reation)?[- ]room\b|\bfamily room down\b|"
+                        r"\b(finished|lower[- ]level)\s+(family|bonus|media|game)\s+room\b", re.I)
+BSMT_CONFLICT = "the assessor shows no finished basement"
 
 
 ASSESSOR_SOURCE = "assessor"
@@ -370,6 +375,21 @@ def merge_facts(ch: Characteristics, row: Optional[dict], detail: Optional[dict]
             b = min(b, merged.bsmt_total_sf)
         merged.bsmt_finished_sf = round(b)
         src["bsmt_finished_sf"] = "MLS total finished size minus the above-grade size"
+    elif (a and src.get("bsmt_finished_sf") == ASSESSOR_SOURCE and not merged.bsmt_finished_sf
+          and merged.gla_basis == sizes.ABOVE and merged.gla_sf
+          and merged.total_finished_sf
+          and merged.total_finished_sf > merged.gla_sf * sizes.MLS_OVER
+          and BSMT_WORDS.search(detail.get("details") or "")):
+        # round 5: the assessor says no finished basement, but the MLS total is
+        # more than 3% over the above-grade size and the listing says the lower
+        # level is finished. Marked as a conflict (flag, grade cap, a point of
+        # doubt); the figure stays the assessor's: using the MLS difference made
+        # 5 seen values worse and fixed none (each MLS total was the above-grade
+        # size plus the whole basement footprint, finished or not)
+        b = merged.total_finished_sf - merged.gla_sf
+        src["bsmt_finished_sf"] = (f"{ASSESSOR_SOURCE} (0); {BSMT_CONFLICT}, but the MLS total "
+                                   f"is {b:,.0f} sq ft over the above-grade size and the listing "
+                                   "says the lower level is finished: the records disagree")
     return merged, src
 
 
@@ -808,6 +828,7 @@ def reserve_candidates(capture: dict, subject_property_id: str, subject: Subject
     condos; never another kind. Other towns are left out (no location
     adjustment). Facts from the row and the assessor; no listing text or photos."""
     details = _details(capture)
+    find_town = town_finder(details)
     assessor = assessor or {}
     exclude = exclude or set()
     kind = subject_kind(attachment)
@@ -831,8 +852,7 @@ def reserve_candidates(capture: dict, subject_property_id: str, subject: Subject
             continue
         if kind != "condo" and c.characteristics.attachment != attachment:
             continue
-        a = r.get("address") if isinstance(r.get("address"), dict) else {}
-        if not _same_town(_first(a.get("cityName"), r.get("cityName")), town):
+        if not _same_town(find_town(details.get(pid), r), town):
             continue
         c.from_reserve = True
         c.verification_log.append("reserve sale from the saved area pull: photo viewer not "
@@ -985,6 +1005,7 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
     unknown (None)."""
     details = {str(k): v for k, v in (details or {}).items()}
     assessor = {str(k): v for k, v in (assessor or {}).items()}
+    find_town = town_finder(details)
     windows: dict = {}
     for r in rows:
         if isinstance(r, dict) and r.get("_pull_window"):
@@ -1039,8 +1060,7 @@ def area_sales_split(rows: list[dict], details: Optional[dict] = None,
                                                    for x in c.verification_log
                                                    if x.startswith("attachment: ")), None),
                         "address": c.address or None,
-                        "town": ((r.get("address") or {}).get("cityName")
-                                 if isinstance(r.get("address"), dict) else None),
+                        "town": find_town(details.get(pid), r),
                         "facts_from": ("assessor" if (assessor.get(pid) or {}).get("found")
                                        else "propstream")})
     return out, rej
@@ -1189,6 +1209,57 @@ def sale_matches(capture: dict, subject_property_id: Optional[str] = None) -> li
     return out
 
 
+MUNICIPALITY = True      # round 5: the town from the parcel record, not the postal city
+
+
+def municipality(detail: Optional[dict], row: Optional[dict] = None) -> Optional[str]:
+    """The municipality from the parcel record (PropStream's jurisdiction:
+    "WEST ALLIS", "CITY OF MADISON", "TOWN OF DELAVAN"), else the postal city.
+    A Milwaukee mailing address in West Allis is West Allis (round 5)."""
+    detail, row = detail or {}, row or {}
+    a = detail.get("address") if isinstance(detail.get("address"), dict) else {}
+    ra = row.get("address") if isinstance(row.get("address"), dict) else {}
+    postal = _first(a.get("cityName"), ra.get("cityName"), row.get("cityName"))
+    j = str(detail.get("jurisdiction") or row.get("jurisdiction") or "").strip()
+    if not MUNICIPALITY or not j:
+        return postal
+    j = re.sub(r"^(CITY|VILLAGE) OF\s+", "", j, flags=re.I).strip()
+    name = " ".join(w.capitalize() if w.lower() != "of" else "of" for w in j.split())
+    return name or postal
+
+
+TOWN_NEAR_MI = 0.75      # nearest record-backed neighbours used for a row's town
+
+
+def town_finder(details: Optional[dict]):
+    """A function (detail, row) -> municipality. Search rows carry only the
+    postal city; their municipality is the one most of the 3 nearest opened
+    properties (within TOWN_NEAR_MI) carry on the parcel record, else the
+    postal city."""
+    import math
+    pts = []
+    for d in (details or {}).values():
+        if isinstance(d, dict) and d.get("jurisdiction") and d.get("latitude") and d.get("longitude"):
+            pts.append((float(d["latitude"]), float(d["longitude"]), municipality(d)))
+
+    def find(detail: Optional[dict], row: Optional[dict] = None) -> Optional[str]:
+        if not MUNICIPALITY or (detail or {}).get("jurisdiction") or not pts:
+            return municipality(detail, row)
+        src = row or detail or {}
+        lat, lon = _num(src.get("latitude")), _num(src.get("longitude"))
+        if lat is None or lon is None:
+            return municipality(detail, row)
+        k = math.cos(math.radians(lat))
+        near = sorted((math.hypot(la - lat, (lo - lon) * k) * 69.0, m) for la, lo, m in pts)[:3]
+        near = [m for dmi, m in near if dmi <= TOWN_NEAR_MI]
+        if near:
+            top = max(set(near), key=near.count)
+            if near.count(top) * 2 > len(near):
+                return top
+        return municipality(detail, row)
+    return find
+
+
 def _same_town(a: Optional[str], b: Optional[str]) -> bool:
     """Unknown towns count as the subject's (rows without a city name)."""
     return not a or not b or a.strip().lower() == b.strip().lower()
@@ -1300,8 +1371,7 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
             subj[k] = extra.pop(k)
     eff = to_date(effective_date)
     cand_rej: list = []
-    town = ((details[sid].get("address") or {}).get("cityName")
-            if isinstance(details[sid].get("address"), dict) else None)
+    town = municipality(details[sid])
     kind = subject_kind(att)
     area, area_rej = area_sales_split(
         [r for r in _all_rows(capture, tag_window=True) if _pid(r, None) != sid], details,
@@ -1329,8 +1399,12 @@ def build_deal(capture: dict, *, subject_property_id, purpose: str, premise: str
                               (subj.get("characteristics") or {}).get("attachment"), assessor)
     have = {c["comp_id"] for c in deal["candidates"]}
     deal["candidates"] += [c.to_dict() for c in extra_c if c.comp_id not in have]
+    find_town = town_finder(details)
     for c in deal["candidates"]:            # another town: no location adjustment exists
         parts = [x.strip() for x in str(c.get("address") or "").split(",")]
+        m = re.match(r"ps(\d+)-", str(c.get("comp_id") or ""))
+        if m and MUNICIPALITY and len(parts) >= 3:
+            parts[1] = find_town(details.get(m.group(1)), {"cityName": parts[1]}) or parts[1]
         if len(parts) >= 3 and not _same_town(parts[1], town):
             c["crosses_boundary"] = True
             c.setdefault("verification_log", []).append(

@@ -16,7 +16,7 @@ from typing import Optional
 
 from comping.models import CONDITIONS, CONDITION_CONFIDENCE, FINISH_TIERS
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"     # round 5: explicit finish eras and dated_level
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_PHOTOS = 30          # per listing, spread across the set (kitchen and baths stay in)
 MAX_EDGE = 1024          # long edge after downscaling: about 1,000 input tokens a photo
@@ -24,6 +24,8 @@ MAX_TOKENS = 16000       # room for the model's thinking plus the JSON answer
 QUALITIES = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
 _PROMPT_PATH = Path(__file__).with_name(f"prompt_{PROMPT_VERSION}.md")
 
+ERAS = ["before_1990", "1990_2009", "2010_on", "not_shown"]
+DATED_LEVELS = ["current", "partly_dated", "fully_dated", "not_shown"]
 BASEMENT_STATUSES = ["finished", "partly_finished", "unfinished", "none", "not_shown"]
 # the lower level as the photos show it; finished_share is the rough share of the
 # footprint that is finished living space (null unless finished or partly finished)
@@ -55,6 +57,14 @@ RATING_SCHEMA = {
         },
         "condition_confidence": {"enum": CONDITION_CONFIDENCE},
         "basement": BASEMENT_SCHEMA,
+        "finish_eras": {
+            "type": "object",
+            "properties": {"kitchen_era": {"enum": ERAS}, "baths_era": {"enum": ERAS},
+                           "flooring_era": {"enum": ERAS}},
+            "required": ["kitchen_era", "baths_era", "flooring_era"],
+            "additionalProperties": False,
+        },
+        "dated_level": {"enum": DATED_LEVELS},
         "rationale": {"type": "array", "items": {"type": "string"}},
         "data_checks": {
             "type": "array",
@@ -69,7 +79,8 @@ RATING_SCHEMA = {
         },
     },
     "required": ["condition_rating", "finish_tier", "quality_q", "coverage",
-                 "condition_confidence", "basement", "rationale", "data_checks"],
+                 "condition_confidence", "basement", "finish_eras", "dated_level",
+                 "rationale", "data_checks"],
     "additionalProperties": False,
 }
 
@@ -124,6 +135,14 @@ def validate_rating(raw: dict) -> dict:
            "exterior": bool(cov.get("exterior"))}
     out["coverage"] = cov
 
+    # round 5 (prompt v2): finish datedness; absent in v1 ratings
+    if out.get("dated_level") is not None and out["dated_level"] not in DATED_LEVELS:
+        raise ValueError(f"dated_level={out['dated_level']!r} not in {DATED_LEVELS}")
+    fe = out.get("finish_eras")
+    if fe is not None:
+        if not isinstance(fe, dict) or any(fe.get(k) not in ERAS for k in
+                                           ("kitchen_era", "baths_era", "flooring_era")):
+            raise ValueError(f"finish_eras={fe!r} is not a finish read")
     if out.get("basement") is not None:
         out["basement"] = validate_basement(out["basement"])
     else:

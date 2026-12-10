@@ -176,6 +176,31 @@ def missing_starter_lines(rows: list[dict]) -> list[str]:
     return [ln for ln in STARTER_LINES if ln not in have]
 
 
+BSMT_MAX_SHARE = 0.5       # round 5: finished basement sq ft worth at most half an above-grade sq ft
+
+
+def _guard_basement(rates: list, info: dict) -> None:
+    """Round 5: a finished-basement rate above half the above-grade size rate
+    (both in $/sq ft) is capped there: finished space below grade sells for
+    less than space above it, and a noisy fit (a $160/sq ft basement against
+    a $113/sq ft living area) would swamp the value."""
+    g = next((r for r in rates if r.line == "gla"), None)
+    for i, r in enumerate(rates):
+        if r.line != "bsmt_finish" or g is None or float(g.value) <= 0:
+            continue
+        cap = BSMT_MAX_SHARE * float(g.value)
+        if float(r.value) > cap:
+            rates[i] = Rate(line=r.line, value=cap, unit=r.unit, source=r.source, level=r.level,
+                            n=r.n, method=r.method, is_fallback=r.is_fallback,
+                            basis=(f"{r.basis}; capped at {BSMT_MAX_SHARE:.0%} of the size rate "
+                                   f"(${float(g.value):,.0f}/sf): ${cap:,.0f}/sf instead of "
+                                   f"${float(r.value):,.0f}/sf"))
+            (info.setdefault("lines", {}).setdefault("bsmt_finish", {}))["capped"] = True
+
+
+SHRINK_PRIOR_PCT = 0.5     # prior sd of a market's monthly trend, %/mo (round 5)
+
+
 def decide_time(deal: dict, area_sales: list[dict], effective_date: date,
                 max_months: float, trend: Optional[dict] = None
                 ) -> tuple[Optional[Rate], Optional[dict], dict]:
@@ -193,6 +218,13 @@ def decide_time(deal: dict, area_sales: list[dict], effective_date: date,
         info.update(method="none", note="no area sales inside the trend window")
         return None, None, info
     rate, t, n = tt.get("rate_pct_per_month"), tt.get("t_stat"), tt.get("n")
+    se = tt.get("std_err")
+    if rate is not None and se is not None and tt.get("usable"):
+        # round 5: the trend shrunk toward flat by its own precision (prior sd
+        # SHRINK_PRIOR_PCT %/mo): used only for comps older than 12 months
+        k = SHRINK_PRIOR_PCT ** 2 / (SHRINK_PRIOR_PCT ** 2 + float(se) ** 2)
+        info["shrunk_rate_pct_per_month"] = round(float(rate) * k, 3)
+        info["shrink_factor"] = round(k, 3)
     r7 = rate is not None and should_time_adjust(rate, max_months)
     apply = bool(tt.get("usable")) and t is not None and abs(t) >= MIN_T_STAT and r7
     rtxt = "n/a" if rate is None else f"{rate:.3f}%/mo"
@@ -446,6 +478,7 @@ def build_rate_table(deal: dict, effective_date: date, *, max_months: float,
         info["lines"][line] = view
 
     _guard_baths(rates, flines, pl, info)
+    _guard_basement(rates, info)
 
     for line in DERIVED_ONLY_LINES:
         L = flines.get(line)

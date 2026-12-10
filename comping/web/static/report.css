@@ -103,3 +103,7 @@ footer {
   .grid-block { overflow-x: auto; }
   .grid { min-width: 720px; }
 }
+.moves { margin: 14px 0; font-size: 10pt; break-inside: avoid; }
+.moves > p { color: var(--soft); margin-bottom: 4px; }
+.moves h3 { margin: 8px 0 2px; font-size: 10pt; font-weight: 600; }
+.moves ul { margin: 0; padding-left: 16px; }

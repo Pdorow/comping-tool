@@ -315,7 +315,8 @@ def subject_condition_from_words(cond: dict, det: dict, ans: dict, subj: dict,
 # ------------------------------------------------------------ one hidden-answer run
 
 def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bool = True,
-              write: bool = True, override: Optional[dict] = None) -> dict:
+              write: bool = True, override: Optional[dict] = None,
+              keep_output: bool = False) -> dict:
     """Value the sold house in folder (deal.json + answer.json) with its answer
     hidden; write result.json; return it. override (one-fact re-runs, never
     written): {"condition": "C4"} sets the subject's condition; any other key
@@ -382,12 +383,15 @@ def run_house(folder: Path, store, *, rater: Optional[Callable] = None, rate: bo
         res["reason"] = out.get("market_as_is_reason") or out.get("escalation_reasons")
     res["flags"] = out.get("flags")
     res["sanity"] = out.get("sanity")
+    if keep_output:          # the full run output and deal, for analysis (never written)
+        res["_out"], res["_deal"] = out, prepared
     res["subject_facts"] = {k: (s.get("characteristics") or {}).get(k) for k in
                             ("gla_sf", "gla_basis", "total_finished_sf", "style", "beds",
                              "baths_full", "baths_half", "bsmt_finished_sf", "garage_stalls",
                              "lot_acres", "year_built", "attachment")}
     if write:
-        (folder / "result.json").write_text(json.dumps(res, indent=1, default=str))
+        (folder / "result.json").write_text(json.dumps(
+            {k: v for k, v in res.items() if not k.startswith("_")}, indent=1, default=str))
     return res
 
 

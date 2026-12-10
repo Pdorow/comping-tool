@@ -125,6 +125,15 @@
     if (!near) g.append(svg("text", { class: "strong", x: x(b.point), y: 50, "text-anchor": "middle" }, kusd(b.point)));
     return h("div", {}, g, h("p", { class: "small" }, "Each ring is one comp after adjusting it to this house. The blue dot is the value."));
   }
+  // what would move the value: one-fact re-runs, computed after the value is up
+  function movesBlock(d) {
+    const p = d.position;
+    if (!p || (!(p.lower || []).length && !(p.higher || []).length)) return null;
+    const list = (title, xs) => xs.length ? [h("p", { class: "moves-sub" }, title),
+      h("ul", { class: "moves-list" }, xs.map((x) => h("li", {}, x.text, x.control ? h("span", { class: "moves-how" }, " " + x.control) : null)))] : null;
+    return h("div", { class: "moves" }, h("h3", {}, "What would move it"),
+      list("What would put it lower", p.lower || []), list("What would put it higher", p.higher || []));
+  }
   function answerCard(d, mb) {
     const out = d.run, b = mb.b, conf = LABEL[b.label] || CONFIDENCE[b.grade] || ["Confidence not graded", ""];
     const pc = (d.plain || {}).confidence || null;
@@ -147,6 +156,7 @@
       d.job && d.job.state === "done" && d.job.moved ? h("p", { class: "moved" }, d.job.moved) : null,
       d.job && d.job.state === "done" && d.job.refine_stopped ? h("p", { class: "moved" }, "Refining stopped. This is the first value.") : null,
       rangePlot(b),
+      movesBlock(d),
       out.provisional ? h("p", { class: "note" }, h("strong", {}, "Provisional. "),
         guessed.length ? `${list(guessed)} ${guessed.length === 1 ? "was" : "were"} rated ${ratedFrom(b.comps, guessed.length)}, not photos. If you know ${guessed.length === 1 ? "its" : "their"} condition, set it under Comps used to firm this up.`
           : "Some sales were rated from their listing description, not photos.") : null,
@@ -560,7 +570,16 @@
     const st = await api("/api/state");
     S.deals = st.deals; S.env = st; renderSidebar();
   }
-  async function loadDeal(slug) { S.deal = await api(`/api/deals/${slug}`); S.busy = false; renderMain(); refresh().catch(() => {}); }
+  async function loadDeal(slug) {
+    S.deal = await api(`/api/deals/${slug}`); S.busy = false; renderMain(); refresh().catch(() => {});
+    if (S.deal && S.deal.position_pending && !S.deal.posRetry) {    // the what-ifs take a moment
+      setTimeout(async () => {
+        if (S.selected !== slug || sheet.open) return;
+        const fresh = await api(`/api/deals/${slug}`).catch(() => null);
+        if (fresh && S.selected === slug && fresh.position) { fresh.posRetry = true; S.deal = fresh; renderMain(); }
+      }, 1500);
+    }
+  }
   async function select(slug) {
     S.selected = slug; S.error = null; S.answers = {}; S.open.clear(); S.tab = "comps";
     history.replaceState(null, "", slug ? "#" + slug : "#");

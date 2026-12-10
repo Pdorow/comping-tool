@@ -13,6 +13,7 @@ No owner or seller names are read or written.
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -59,6 +60,8 @@ def why_not(r: dict, area: dict, lo: date, hi: date) -> Optional[str]:
     st = _street(r).lower()
     if not st:
         return "no street address"
+    if re.search(r"#|\b(unit|apt|ste)\b", st):
+        return "unit number (a condo or twin unit, not a single-family house)"
     if any(st.startswith(t) for t in TUNED):
         return "used for tuning"
     if any(st.startswith(str(t).lower()) for t in area.get("exclude") or ()):

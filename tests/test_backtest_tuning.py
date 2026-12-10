@@ -155,3 +155,40 @@ def test_pick_rule_listed_only_and_fixer_pick():
     assert chosen["property_id"] == "2"                             # lowest $/sf: 156 vs 200
     chosen, ok = bp.pick(rows, dict(area, listed_only=False), 7, lo, hi)
     assert len(ok) == 3
+
+
+def test_pick_rule_rejects_unit_numbers():
+    from datetime import date
+    r = {"streetAddress": "129 S Curtis St #1121", "cityName": "Lake Geneva"}
+    assert bp.why_not(r, {"towns": ["lake geneva"]}, date(2026, 1, 1),
+                      date(2026, 12, 1)).startswith("unit number")
+
+
+def test_strict_words_keeps_soft_phrases_from_overriding_praise():
+    import comping.condition_fallback as cf
+    praise = "Move in NOW! Gorgeous floors. Bring your ideas. Sold As-Is."
+    strong = "Diamond in the rough, needs TLC. Newer roof."
+    assert cf.listing_check("C4", "photos", praise)[0] == "C5"      # current rule
+    with dials.whatif("strict_words"):
+        assert cf.listing_check("C4", "photos", praise)[0] == "C4"
+        assert cf.listing_check("C4", "photos", strong)[0] == "C5"
+        assert cf.listing_check("C4", "photos", "Sold as-is. Bring your ideas.")[0] == "C5"
+    assert cf.STRICT_WORDS is False
+
+
+def test_market_answer_rejects_comp_only_listings_and_duplexes(tmp_path):
+    from comping.backtest.scorecard import market_answer
+    f = tmp_path / "m"
+    f.mkdir()
+    (f / "answer.json").write_text(json.dumps({"price": 1, "sold": "2026-09-17",
+                                               "property_id": "9"}))
+
+    def cap(text):
+        (f / "capture.json").write_text(json.dumps({"details": {"9": {
+            "mlsLastSaleDate": 1789700000000, "details": text}}}))
+    cap("1- Party Listing - For comp purposes only.")
+    assert market_answer(f)[0] is False
+    cap("This duplex is a rare find with two spacious units.")
+    assert "duplex" in market_answer(f)[1]
+    cap("Charming ranch with a big yard.")
+    assert market_answer(f) == (True, None)

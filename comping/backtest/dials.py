@@ -12,6 +12,8 @@ Dials turned off:
 - deed_only:    deed-only comps weighted like listed sales
 Proposed changes turned on:
 - weight_cap:   no comp carries more than half the weight when 3+ comps are used
+- strict_words: one soft distress phrase ("bring your ideas", "as-is") does not
+                override the photos when the listing praises the upkeep
 Results are compared with the house's sold price (signed % miss).
 """
 from __future__ import annotations
@@ -23,7 +25,7 @@ from typing import Iterable
 
 DIALS = ("condition", "style", "lot", "trend", "neighborhood",
          "bath_guard", "local_first", "deed_only")
-WHATIFS = ("weight_cap",)
+WHATIFS = ("weight_cap", "strict_words")
 _PREFIX = {"condition": ("cond:",), "style": ("style:",), "lot": ("lot",), "trend": ("time",)}
 
 
@@ -43,6 +45,11 @@ def whatif(name: str):
     rec = importlib.import_module("comping.compute.reconcile")
     if name == "weight_cap":
         with _set(rec, "MAX_SHARE", 0.5):
+            yield
+        return
+    if name == "strict_words":
+        import comping.condition_fallback as cf
+        with _set(cf, "STRICT_WORDS", True):
             yield
         return
     raise KeyError(name)

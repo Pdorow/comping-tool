@@ -191,6 +191,15 @@ DISTRESS = _P(r"\btlc\b", r"needs (some |a little |lots of |a lot of )?(work|upd
 RENOVATED = _P(r"(completely|fully|totally|entirely|extensively)\s+(remodel|renovat|rehab|updat)\w*",
                r"(complete|full|total|whole[- ]house)\s+(remodel|renovation|rehab)",
                r"top[- ]to[- ]bottom", r"\bgutted\b", r"everything (is )?new", r"\ball new\b")
+# soft phrases: also used for a dated but sound house ("bring your ideas",
+# "as-is"); with STRICT_WORDS on, soft phrases alone move a rating only when no
+# upkeep praise sits in the same listing (a strong phrase always counts)
+SOFT_DISTRESS = _P(r"\bsold as[- ]is\b", r"\bas[- ]is\b", r"bring your (ideas|vision|tools)",
+                   r"estate sale.{0,40}as[- ]is", r"project (house|home)")
+UPKEEP = _P(r"move[- ]in (ready|now)", r"\bmove right in\b", r"well[- ](maintained|cared)",
+            r"meticulous", r"pride of ownership", r"\bgorgeous\b", r"\bnewer\b",
+            r"\bupdated\b", r"\bupdates\b", r"turn[- ]?key", r"\bpristine\b")
+STRICT_WORDS = False      # proposed (round 3), off until reported
 # a negation shortly before the phrase cancels it ("no TLC needed", "not a fixer")
 _NEG = re.compile(r"\b(no|not|without|never|zero|none|doesn'?t|don'?t|isn'?t|nothing)\b[\w\s'-]{0,25}$", re.I)
 # ... and so does a phrase followed by "needed? no" style wording
@@ -217,6 +226,10 @@ def listing_check(rating: Optional[str], confidence: Optional[str], text: Option
     if not rating or rating not in CONDITIONS or not text:
         return rating, None
     bad = _live_hits(DISTRESS, text)
+    if STRICT_WORDS and bad:
+        soft = set(_live_hits(SOFT_DISTRESS, text))
+        if set(bad) <= soft and _live_hits(UPKEEP, text):
+            bad = []                 # one soft phrase against upkeep praise: not distress
     major = _live_hits(C5_NEG, text)
     good = _live_hits(RENOVATED, text)
     i = CONDITIONS.index(rating)

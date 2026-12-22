@@ -88,13 +88,6 @@ def test_load_extra(tmp_path):
         R.load_extra(str(p))
 
 
-def test_match_suggestion():
-    texts = ["866 Stevens Ave, Madison, WI", "866 Steven St, Sun Prairie, WI 53590"]
-    assert R.match_suggestion("866 Steven St, Sun Prairie, WI", texts) == 1
-    assert R.match_suggestion("868 Steven St, Sun Prairie, WI", texts) is None
-    assert R.match_suggestion("Sun Prairie, WI", texts) is None
-
-
 def test_filter_values_and_body_matches():
     want = R.filter_values(date(2025, 12, 5), date(2026, 12, 5), (985, 1479), 0.5)
     assert want == {"saleDateMin": "12/05/2025", "saleDateMax": "12/05/2026",

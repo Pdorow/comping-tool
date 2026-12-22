@@ -260,7 +260,8 @@
     const running = job.state === "running", capturing = running && job.step === "capture";
     return h("section", { class: "card", id: "progress", "aria-live": "polite" },
       h("h2", {}, running ? "Working on it" : job.state === "failed" ? "It stopped before finishing" : "Stopped"),
-      capturing ? h("div", { class: "callout" }, h("strong", {}, "Sign in to PropStream"), "A PropStream window just opened. Sign in there and leave it open. Everything after that is automatic.") : null,
+      capturing && job.your_turn ? h("div", { class: "callout" }, h("strong", {}, "Open the house in PropStream"), job.your_turn)
+        : capturing ? h("div", { class: "callout" }, h("strong", {}, "Sign in to PropStream"), "A PropStream window just opened. Sign in there and leave it open. Everything after that is automatic.") : null,
       h("ol", { class: "steps" }, job.steps.filter((st) => st.state !== "skipped" && !(running && st.key && st.key.startsWith("refine"))).map((st) => h("li", { class: "step " + st.state }, h("span", { class: "mark" }),
         h("span", {}, st.label, st.state === "running" && (st.expect || st.elapsed != null)
           ? h("small", { class: "expect" }, [st.expect, st.elapsed != null ? clock(st.elapsed) + " so far" : null].filter(Boolean).join(" · ")) : null)))),
@@ -557,6 +558,7 @@
       h("header", { class: "title-row" }, [h("div", {}, h("h1", { class: "title" }, street(d.address)), h("p", { class: "subtitle" }, sub)),
         out && !jobUp ? h("a", { class: "btn", href: `/report/${encodeURIComponent(d.slug)}`, target: "_blank", rel: "noopener" }, "Export report") : null].filter(Boolean)),
       refining ? refineBar(job, d) : null,
+      !jobUp && d.address_note ? h("p", { class: "sanity" }, d.address_note) : null,
       hero,
       !jobUp && d.needs.length && mb ? answerCard(d, mb) : null,
       factsCard(d),

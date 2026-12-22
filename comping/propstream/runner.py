@@ -37,7 +37,7 @@ from urllib.parse import urlparse, parse_qs
 
 import yaml
 
-from comping.propstream import mapper, photos
+from comping.propstream import address as addr, mapper, photos
 
 APP_URL = "https://app.propstream.com"
 SEARCH_URL = APP_URL + "/search"
@@ -59,6 +59,8 @@ MIN_AREA_SALES = 150
 AREA_LADDER = ((2.0, 18), (2.0, 24))
 ROW_CAP = 100                     # the app returns at most this many rows per search
 PAUSE_S = (2.0, 4.0)
+HAND_WAIT_S = 600                 # how long the person has to open the house themselves
+HAND_PREFIX = "Your turn:"        # the interface shows a log line that starts like this
 PHOTO_PAUSE_S = (0.8, 1.6)
 
 
@@ -329,6 +331,8 @@ class Runner:
         self.out = out
         self.rec = recorder or Recorder()
         self.viewed: set = set()
+        self.address_match: Optional[dict] = None    # how the typed address was matched
+        self._typed = ""                             # what the search box holds
         page.on("response", self._on_response)
 
     # ---- observing
@@ -424,49 +428,124 @@ class Runner:
         self.check("opening search")
         self.close_updates_popup()
 
-    def search_address(self, address: str) -> str:
+    def search_address(self, address: str, by_hand: bool = False) -> str:
+        """Find and open the property meant by an address as a person typed it;
+        returns its property id. Spellings that find nothing are retried in
+        other forms (address.queries), and the listed house that fits best is
+        opened. When none is clearly it, by_hand lets the person open the right
+        one in the window; otherwise the search fails."""
+        text, notes, seen = self._find_suggestion(address)
+        if text is not None:
+            pid = self._open_suggestion(text)
+            opened = mapper._address(self.rec.details[pid]) if pid else ""
+            if pid and addr.contradicts(text, opened):
+                self.log(f"chose {text!r} but {opened!r} opened")
+                pid = None
+            if pid:
+                self.address_match = {"typed": address, "matched": text, "notes": notes,
+                                      "by_hand": False}
+                self.log(f"subject property id {pid}")
+                return pid
+        listed = "; ".join(seen[:5]) or "nothing"
+        self.log(f"no clear match for {address!r}; PropStream listed: {listed}")
+        self.check("address suggestions")       # signed out is not a missing address
+        if not by_hand:
+            self.fail(f"PropStream has no clear match for {address!r}. It listed: {listed}")
+        pid = self._open_by_hand(address, listed)
+        self.address_match = {"typed": address, "by_hand": True, "notes": [],
+                              "matched": mapper._address(self.rec.details[pid])}
+        self.log(f"subject property id {pid} (opened by hand)")
+        return pid
+
+    def _type_search(self, text: str) -> None:
         p = self.page
         box = p.get_by_placeholder(re.compile(r"Enter State, County, City", re.I))
-        try:
-            box.first.wait_for(state="visible", timeout=15000)
-        except Exception:
-            self.check("search box")
-            self.fail("search box not found on the search page")
-        box.first.click()
+        if not self._typed:
+            try:
+                box.first.wait_for(state="visible", timeout=15000)
+            except Exception:
+                self.check("search box")
+                self.fail("search box not found on the search page")
+            box.first.click()
         # the placeholder vanishes on focus, so type into the focused element
         p.keyboard.press("ControlOrMeta+a")
         p.keyboard.press("Backspace")
-        p.keyboard.type(address, delay=60)
-        # focusing the box first shows a "Recent Searches" list (also role=option);
-        # wait until the live suggestions include this address
-        opts = p.get_by_role("option")
-        texts: list = []
-        i = None
-        end = time.time() + 20
+        if self._typed:
+            p.wait_for_timeout(400)         # let the previous list go
+        p.keyboard.type(text, delay=60)
+        self._typed = text
+
+    def _listed(self) -> list:
+        """Visible options that are street addresses. Focusing the box shows a
+        "Recent Searches" list (also role=option) whose hidden copy stays in the
+        page, so only visible ones count."""
+        opts = self.page.get_by_role("option")
+        out = []
+        for j, t in enumerate([t.strip() for t in opts.all_inner_texts()[:60]]):
+            if addr.parse(t) and opts.nth(j).is_visible():
+                out.append(t)
+        return out
+
+    def _find_suggestion(self, address: str) -> tuple:
+        """(suggestion text or None, notes on how it differs, all addresses
+        listed). An exact match is taken at once; anything less waits until
+        every spelling was tried, so a better one can still turn up."""
+        found: dict = {}                    # suggestion text -> the query that listed it
+        self._typed = ""
+        for k, q in enumerate(addr.queries(address)):
+            self._type_search(q)
+            last, same, end = None, 0, time.time() + (12 if k == 0 else 6)
+            while time.time() < end:
+                texts = self._listed()
+                m, _ = addr.best_match(address, texts)
+                if m and m.cost == 0:
+                    self.log(f"suggestion chosen: {texts[m.index]}")
+                    return texts[m.index], [], list(found) + texts
+                same = same + 1 if texts == last else 0
+                last = texts
+                # an empty list may still be loading: give it longer to settle
+                if same >= (3 if texts else 6):
+                    break
+                self.page.wait_for_timeout(500)
+            for t in last or []:
+                found.setdefault(t, q)
+        texts = list(found)
+        m, tied = addr.best_match(address, texts)
+        if m is None:
+            if tied:
+                self.log("more than one house fits: " + "; ".join(texts[i] for i in tied))
+            # the likeliest first, for the message
+            return None, [], [texts[i] for i in tied] or texts
+        text = texts[m.index]
+        self.log(f"suggestion chosen: {text}"
+                 + (f" (typed {address!r}: {'; '.join(m.notes)})" if m.notes else ""))
+        if found[text] != self._typed:      # list it again so it can be clicked
+            self._type_search(found[text])
+        return text, m.notes, texts
+
+    def _click_suggestion(self, text: str) -> bool:
+        opts = self.page.get_by_role("option")
+        end = time.time() + 12
         while time.time() < end:
-            texts = [t.strip() for t in opts.all_inner_texts()[:60]]
-            # an address searched before is also in the hidden "Recent
-            # Searches" list (it grows with each search): wait for a visible
-            # matching option, the live suggestion
-            vis = [t if match_suggestion(address, [t]) == 0 and opts.nth(j).is_visible() else ""
-                   for j, t in enumerate(texts)]
-            i = match_suggestion(address, vis)
-            if i is not None:
-                break
-            p.wait_for_timeout(500)
-        if i is None:
-            self.check("address suggestions")
-            self.fail(f"no address suggestion matched {address!r}; saw {texts[:5]}")
-        self.log(f"suggestion chosen: {texts[i]}")
+            for j, t in enumerate(opts.all_inner_texts()[:60]):
+                if t.strip() == text and opts.nth(j).is_visible():
+                    try:
+                        opts.nth(j).click(timeout=6000)
+                        return True
+                    except Exception:
+                        return False
+            self.page.wait_for_timeout(500)
+        return False
+
+    def _open_suggestion(self, text: str) -> Optional[str]:
+        """Choose a suggestion and open its property. The property id, or None
+        when it did not open (sign-in pages and the like still stop the run)."""
+        p = self.page
         _pause()
-        try:
-            opts.nth(i).click(timeout=6000)
-        except Exception:
-            # the option would not take a click (seen after several searches in
-            # one profile): choose it from the keyboard instead, still in the box
-            # (an address searched before shows only as a "recent search" that
-            # will not take a click): run the typed search with the Search
-            # button and open the result card titled with this address
+        if not self._click_suggestion(text):
+            # the option would not take a click (an address searched before can
+            # show only as a "recent search" that will not): run the typed search
+            # with the Search button and open the result card with this address
             self.log("suggestion click did not land: running the typed search instead")
             btn = p.get_by_role("button", name="Search", exact=True)
             try:
@@ -481,21 +560,46 @@ class Runner:
             # several properties matched (e.g. "S 12th St" and "S 12th Pl"): the
             # results list shows a card per property; open the one whose title is
             # this address
-            opener = self._result_card(texts[i])
+            opener = self._result_card(text)
             if opener is None:
                 self.check("property card")
-                self.fail("the property card (with its Details button) did not appear")
-            self.log(f"several properties matched: opening the card titled {texts[i]!r}")
+                self.log("the property card (with its Details button) did not appear")
+                return None
+            self.log(f"several properties matched: opening the card titled {text!r}")
         _pause()
-        self._wait_response(lambda i: i["kind"] == "detail", lambda: opener.click(),
-                            "opening the property")
-        p.wait_for_url(re.compile(r"/search/\d+"), timeout=20000)
-        pid = property_id_from_url(p.url)
-        if not pid:
-            self.fail(f"property page did not open (url {p.url})")
-        self._wait_until(lambda: pid in self.rec.details, "subject detail data")
-        self.log(f"subject property id {pid}")
+        try:
+            self._wait_response(lambda i: i["kind"] == "detail", lambda: opener.click(),
+                                "opening the property")
+            p.wait_for_url(re.compile(r"/search/\d+"), timeout=20000)
+            pid = property_id_from_url(p.url)
+            self._wait_until(lambda: pid in self.rec.details, "subject detail data")
+        except SecurityStop:
+            raise
+        except Exception as e:
+            self.log(f"the property page did not open: {e}")
+            return None
         return pid
+
+    def _open_by_hand(self, address: str, listed: str) -> str:
+        """The window is open and signed in: ask the person to open the right
+        house there, and carry on from the property page they open."""
+        p = self.page
+        start = property_id_from_url(p.url)
+        self.log(f"{HAND_PREFIX} PropStream has no clear match for {address}. In the PropStream "
+                 f"window, search for the house and open its Details page. The tool carries on "
+                 f"from there. (Waiting up to {HAND_WAIT_S // 60} minutes.)")
+        end = time.time() + HAND_WAIT_S
+        while time.time() < end:
+            try:
+                p.wait_for_timeout(1000)
+                pid = property_id_from_url(p.url)
+            except Exception:
+                raise CaptureError("the PropStream window was closed before a house was opened")
+            if pid and pid != start and pid in self.rec.details:
+                return pid
+        self.check("waiting for the house to be opened")
+        self.fail(f"PropStream has no clear match for {address}, and no house was opened by hand. "
+                  f"It listed: {listed}")
 
     def _result_card(self, suggestion: str):
         """The results-list title link of exactly this address, or None. The
@@ -648,22 +752,6 @@ class Runner:
             if not moved:
                 return rows.count() > 0
         return False
-
-
-def match_suggestion(address: str, texts: list) -> Optional[int]:
-    """Index of the suggestion that is this address: same house number and
-    street name. None when nothing matches."""
-    # house numbers may carry a grid letter (rural Wisconsin: "W4748", "N7650")
-    m = re.match(r"\s*([NSEW]?\d+)\s+(.+?)(?:,|$)", address or "", re.I)
-    if not m:
-        return None
-    number, street = m.group(1).lower(), m.group(2).lower().split()
-    name = street[0] if street else ""
-    for i, t in enumerate(texts):
-        tl = (t or "").lower()
-        if re.match(rf"{number}\b", tl) and name and re.search(rf"\b{re.escape(name)}\b", tl):
-            return i
-    return None
 
 
 def body_matches(body: dict, want: dict) -> bool:
@@ -840,14 +928,16 @@ def split_window(lo: date, hi: date) -> tuple[tuple[date, date], tuple[date, dat
 def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
                  purpose: str = "offer", extra: Optional[dict] = None,
                  max_candidates: int = 20, effective: Optional[date] = None,
-                 download_photos: bool = True, subject_photos: bool = False) -> dict:
-    """Drive an already open, signed-in page. Writes capture.json and deal.json
-    to out and returns a summary dict."""
+                 download_photos: bool = True, subject_photos: bool = False,
+                 by_hand: bool = False) -> dict:
+    """Drive an already open, signed-in page. Writes capture.json, deal.json and
+    address_match.json to out and returns a summary dict. by_hand: someone is at
+    the window and can open the house when the address has no clear match."""
     out.mkdir(parents=True, exist_ok=True)
     eff = effective or date.today()
     run = Runner(page, out)
     run.open_search()
-    sid = run.search_address(address)
+    sid = run.search_address(address, by_hand=by_hand)
     subj = mapper.subject_from_detail(run.rec.details[sid])
     gla = subj.characteristics.gla_sf
     uch = (((extra or {}).get("subject") or {}).get("characteristics") or {})
@@ -878,6 +968,8 @@ def capture_deal(page, *, address: str, out: Path, premise: str = "as_is",
     if not gla:
         run.log("subject GLA unknown: no sq ft filter, candidates ranked by distance only "
                 "(give subject.characteristics.gla_sf in --extra)")
+    (out / "address_match.json").write_text(json.dumps(run.address_match, indent=1),
+                                            encoding="utf-8")
     run.open_comparables_tab()
     run.set_data_set_both()
 
@@ -1165,7 +1257,7 @@ def deal(args) -> int:
                 return 2
             capture_deal(page, address=args.address, out=out, premise=args.premise,
                          purpose=args.purpose, extra=extra,
-                         max_candidates=args.max_candidates)
+                         max_candidates=args.max_candidates, by_hand=True)
             return 0
         except CaptureError as e:
             print(f"capture stopped: {e}", file=sys.stderr)

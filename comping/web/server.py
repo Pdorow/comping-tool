@@ -29,11 +29,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from comping.propstream.address import parse as parse_address
 from comping.web.needs import build_needs
 from comping.web.plain import context as plain_context, plain, plain_run
 
 STATIC = Path(__file__).parent / "static"
 LOOPBACK = "127.0.0.1"
+HAND_PREFIX = "Your turn:"        # as in comping.propstream.runner
 DEFAULT_PORT = 8765
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,120}$")
 
@@ -242,6 +244,14 @@ class Job:
         return (self.state == "running" and self.index < len(self.steps)
                 and bool(self.steps[self.index].get("refine")))
 
+    def your_turn(self) -> Optional[str]:
+        """What the person has to do in the PropStream window right now: the
+        pull asks for it on its latest log line."""
+        last = self.log[-1] if self.log else ""
+        if self.state == "running" and last.startswith(HAND_PREFIX):
+            return last[len(HAND_PREFIX):].strip()
+        return None
+
     def progress(self) -> Optional[dict]:
         """While area sales are checked: {done, total, minutes_left} from the
         step's own 'assessor: i/n looked up' lines and its pace so far."""
@@ -286,12 +296,26 @@ class Job:
                            "elapsed": (round((s.get("ended") or time.time()) - s["began"])
                                        if s.get("began") else None)}
                           for i, s in enumerate(self.steps)],
-                "log": self.log[-120:], "run_id": self.run_id,
+                "your_turn": self.your_turn(), "log": self.log[-120:], "run_id": self.run_id,
                 "first_value": self.first_point is not None,
                 "refining": self.refining(), "progress": self.progress(),
                 "moved": self.moved, "refine_stopped": self.refine_stopped,
                 "seconds": round((self.finished or time.time()) - self.started),
             }
+
+
+def address_note(match: Any) -> Optional[str]:
+    """One line when the house that was valued is listed differently from what
+    was typed, so a wrong match is seen at once. None for the same address."""
+    if not isinstance(match, dict) or not match.get("matched"):
+        return None
+    if match.get("by_hand"):
+        return f"Valued from the house you opened in PropStream: {match['matched']}."
+    notes = match.get("notes") or []
+    if not notes:
+        return None
+    return (f"PropStream lists this house as {match['matched']} ({'; '.join(notes)}). "
+            "If that is a different house, enter the address again.")
 
 
 def run_point(out: dict) -> Optional[float]:
@@ -482,6 +506,7 @@ class App:
                 n["text"] = plain(n["raw"], ctx)
         return {
             "slug": slug, "address": meta["address"], "premise": meta["premise"],
+            "address_note": address_note(self._read_json(d / "address_match.json")),
             "has_capture": has_capture, "needs": needs,
             "facts": extra_to_facts(self._read_extra(d)),
             "subject": {"characteristics": subj.get("characteristics") or {},
@@ -905,7 +930,8 @@ class App:
 
     def create(self, body: dict) -> dict:
         address = " ".join(str(body.get("address") or "").split())
-        if len(address) < 6 or "," not in address:
+        parsed = parse_address(address)
+        if parsed is None or not (parsed.city or parsed.zip):
             raise BadRequest('Enter the full address, like "437 Patricia St, Elkhorn, WI".')
         slug = slugify(address)
         d = self.save(slug, body, address=address)

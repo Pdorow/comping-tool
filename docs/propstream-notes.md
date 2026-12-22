@@ -170,3 +170,9 @@ primaryImagePath.
   MLS or PropertyRadar) is needed for size.
 - Search box: on focus it first shows a "Recent Searches" list (also role=option);
   wait for a suggestion that matches the typed address.
+- Address search (from saved lookups, 2026-12-22): the list tolerates some typos itself ("Sun
+  Pairie"; "210 E Rener Rd #205" lists 210 Remer Rd #205) but shows a single "No data" option
+  for others (Menominee for Menomonie). Listed forms include `W370s1647 Utica Rd`, `182A Main
+  St`, `1320 6th St E` and `210 Remer Rd #205`; house and lot-only records can share a title.
+  `comping/propstream/address.py` does the matching. When no listed house is clearly the one
+  typed, `capture deal` waits for the person to open it in the window.

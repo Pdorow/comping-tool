@@ -195,7 +195,9 @@ class _FakeRunner:
     def open_search(self):
         pass
 
-    def search_address(self, a):
+    address_match = None
+
+    def search_address(self, a, by_hand=False):
         return "99"
 
     def open_comparables_tab(self):
